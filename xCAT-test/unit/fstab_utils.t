@@ -28,9 +28,9 @@ is_deeply(
         [ 'tmpfs',          '/dev/shm', 'tmpfs',  'defaults',          0, 0 ],
         [ 'proc',           '/proc',    'proc',   'defaults',          0, 0 ],
         [ 'sysfs',          '/sys',     'sysfs',  'defaults',          0, 0 ],
-        [ 'tmpfs',          '/tmp',     'tmpfs',  'defaults,size=10m', 0, 2 ],
-        [ 'tmpfs',          '/var/tmp', 'tmpfs',  'defaults,size=10m', 0, 2 ],
-        [ 'compute_x86_64', '/',        'tmpfs',  'rw',                0, 1 ],
+        [ 'tmpfs',          '/tmp',     'tmpfs',  'defaults,size=10m', 0, 0 ],
+        [ 'tmpfs',          '/var/tmp', 'tmpfs',  'defaults,size=10m', 0, 0 ],
+        [ 'compute_x86_64', '/',        'tmpfs',  'rw',                0, 0 ],
     ],
     'a diskless image gets the kernel file systems, /tmp, /var/tmp and a tmpfs root'
 );
@@ -47,7 +47,7 @@ is_deeply(
     my $text = xCAT::FstabUtils::diskless_fstab('service_ppc64le', 'defaults');
     my @root = grep { /^service_ppc64le\b/ } split(/\n/, $text);
     is(scalar @root, 1, 'a statelite image has one line that starts with the root file system name');
-    is_deeply([ split(' ', $root[0]) ], [ 'service_ppc64le', '/', 'tmpfs', 'rw', 0, 1 ],
+    is_deeply([ split(' ', $root[0]) ], [ 'service_ppc64le', '/', 'tmpfs', 'rw', 0, 0 ],
         'the statelite root line is the / entry, mounted rw');
 }
 
@@ -66,10 +66,10 @@ is_deeply(
         entries(read_text($fstab)),
         [
             [ '/dev/sda1',    '/',         'xfs', 'defaults',      0, 1 ],
-            [ 'mn:/tftpboot', '/tftpboot', 'nfs', 'timeo=14,intr', 1, 2 ],
-            [ 'mn:/install',  '/install',  'nfs', 'timeo=14,intr', 1, 2 ],
+            [ 'mn:/tftpboot', '/tftpboot', 'nfs', 'timeo=14,intr', 0, 0 ],
+            [ 'mn:/install',  '/install',  'nfs', 'timeo=14,intr', 0, 0 ],
         ],
-        'a service node fstab keeps its own entries and gets the NFS entries with dump 1 and pass 2'
+        'a service node fstab keeps its own entries and gets the NFS entries with dump 0 and pass 0'
     );
 
     is(xCAT::FstabUtils::update_file($fstab, 'mn:/tftpboot', '/tftpboot', 'nfs',
@@ -79,7 +79,7 @@ is_deeply(
     is(xCAT::FstabUtils::update_file($fstab, 'mn:/install', '/install', 'nfs', 'timeo=14,intr,context=x'),
         1, 'new options for the installdir change the fstab');
     my @install = grep { $_->[1] eq '/install' } @{ entries(read_text($fstab)) };
-    is_deeply(\@install, [ [ 'mn:/install', '/install', 'nfs', 'timeo=14,intr,context=x', 1, 2 ] ],
+    is_deeply(\@install, [ [ 'mn:/install', '/install', 'nfs', 'timeo=14,intr,context=x', 0, 0 ] ],
         'new options replace the installdir entry instead of adding a second one');
 }
 
@@ -93,7 +93,7 @@ is_deeply(
     is_deeply(
         entries(read_text($fstab)),
         [
-            [ 'mn:/tftpboot', '/tftpboot', 'nfs',  'timeo=14,intr', 1, 2 ],
+            [ 'mn:/tftpboot', '/tftpboot', 'nfs',  'timeo=14,intr', 0, 0 ],
             [ 'LABEL=data',   '/data',     'ext4', 'defaults',      0, 2 ],
         ],
         'two lines for the tftpdir become one, and the last entry keeps its own line'

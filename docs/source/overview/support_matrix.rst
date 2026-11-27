@@ -47,8 +47,8 @@ Operating System & Hardware Support Matrix
    compute nodes.
 
 aarch64 support covers EL 10 on nodes that boot through UEFI firmware and grub2. The
-management node, stateful compute nodes and stateless compute nodes are supported. Service
-nodes and statelite are not covered. See
+management node, stateful compute nodes and stateless compute nodes are supported.
+Sequential discovery is a technology preview. Service nodes and statelite are not covered. See
 :doc:`/guides/admin-guides/manage_clusters/aarch64/index` for details.
 
 riscv64 support covers EL 10 (Rocky Linux 10 and the RHEL 10 RISC-V developer preview) and

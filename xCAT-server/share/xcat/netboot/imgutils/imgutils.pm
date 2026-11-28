@@ -477,6 +477,38 @@ sub debootstrap_finished {
 
 #-------------------------------------------------------------------------------
 
+=head3 mask_sysv_helpers
+
+    Descriptions:
+        Mask the units that systemd-sysv-generator would make for the statelite and localdisk
+        scripts in /etc/init.d. The xCAT dracut module runs these scripts by path before
+        switch_root; nothing starts them as services. A native unit of the same name stops the
+        generator, which otherwise logs three warnings for each script at every boot.
+    Arguments:
+        $rootimg_dir: the root image directory
+        @names:       the script names in /etc/init.d
+    Returns:
+        nothing; dies when a link cannot be made
+
+=cut
+
+#-------------------------------------------------------------------------------
+sub mask_sysv_helpers {
+    my ($rootimg_dir, @names) = @_;
+    return unless grep { -d "$rootimg_dir/$_" } qw(usr/lib/systemd/system lib/systemd/system);
+    my $unitdir = "$rootimg_dir/etc/systemd/system";
+    mkpath($unitdir) unless -d $unitdir;
+    foreach my $name (@names) {
+        my $unit = "$unitdir/$name.service";
+        next if -e $unit && !-l $unit;
+        unlink($unit) if -l $unit;
+        symlink('/dev/null', $unit) or die("Error: cannot mask $unit: $!\n");
+    }
+    return;
+}
+
+#-------------------------------------------------------------------------------
+
 =head3 install_postinit_service
 
     Descriptions:

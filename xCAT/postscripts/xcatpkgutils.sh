@@ -59,5 +59,11 @@ xcat_dnf_scoped()
     xcat_dnf_strict '--disablerepo=*' "--enablerepo=$xcat_dnf_repositories" "$@"
 }
 
+# Run $xcat_rpm_command (yum or dnf) on the repositories in $xcat_dnf_repositories only.
+xcat_rpm_scoped()
+{
+    "$xcat_rpm_command" '--disablerepo=*' "--enablerepo=$xcat_dnf_repositories" "$@"
+}
+
 # shellcheck disable=SC2034
 XCATPKGUTILS_LOADED=1

@@ -420,6 +420,81 @@ config_rsyslog_V8()
 }
 
 
+# A node with no syslog daemon keeps its log in the journal only. The Leap 16
+# media ship no rsyslog, no syslog-ng and no systemd-journal-remote.
+syslog_daemon_installed()
+{
+  local d
+  for d in rsyslogd syslog-ng syslogd; do
+    command -v "$d" >/dev/null 2>&1 && return 0
+    [ -x "/sbin/$d" ] || [ -x "/usr/sbin/$d" ] && return 0
+  done
+  return 1
+}
+
+# Send the journal of this boot to the master as RFC 3164 datagrams. One
+# journalctl reads each severity, because "-o short" does not print it and
+# computes.log on the master records it. The facility is sent as user. The
+# cursor files in /run stop a restart of the service from sending a line twice.
+journal_forward_severity()
+{
+  local host=$1 port=$2 sev=$3 line
+  journalctl -b --no-tail -f -q -o short -p "$sev..$sev" \
+    --cursor-file="${XCAT_JOURNAL_FORWARD_RUN:-/run}/xcat-journal-forward.$sev.cursor" |
+  while IFS= read -r line; do
+    printf '<%d>%s' $((8 + sev)) "$line" >"/dev/udp/$host/$port"
+  done
+}
+
+journal_forward()
+{
+  local host=$1 port=${2:-514} sev
+  for sev in 0 1 2 3 4 5 6 7; do
+    journal_forward_severity "$host" "$port" "$sev" &
+  done
+  wait
+}
+
+# Split site.master into the host and the port that /dev/udp takes. An IPv6
+# literal has at least two colons, and takes a port only inside brackets.
+journal_forward_target()
+{
+  case "$1" in
+    \[*\]:*) printf '%s %s\n' "${1%%]*}" "${1##*]:}" | sed 's/^\[//' ;;
+    \[*\])   printf '%s 514\n' "$(printf '%s' "$1" | sed 's/^\[//; s/\]$//')" ;;
+    *:*:*)   printf '%s 514\n' "$1" ;;
+    *:*)     printf '%s %s\n' "${1%:*}" "${1##*:}" ;;
+    *)       printf '%s 514\n' "$1" ;;
+  esac
+}
+
+config_journal_forward()
+{
+  local bin="${XCAT_JOURNAL_FORWARD_BIN:-/usr/local/sbin/xcat-journal-forward}"
+  local unitdir="${XCAT_SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
+  local target
+  target=$(journal_forward_target "$1")
+  mkdir -p "${bin%/*}" "$unitdir" || return $?
+  {
+    echo '#!/bin/bash'
+    echo '# Written by the xCAT syslog postscript. Forwards the journal to the xCAT master.'
+    declare -f journal_forward_severity journal_forward
+    echo 'journal_forward "$@"'
+  } >"$bin" || return $?
+  chmod 0755 "$bin" || return $?
+  printf '%s\n' '[Unit]' 'Description=Forward the journal to the xCAT master' \
+    'Wants=network-online.target' 'After=network-online.target' '' \
+    '[Service]' "ExecStart=$bin $target" 'Restart=always' 'RestartSec=10' '' \
+    '[Install]' 'WantedBy=multi-user.target' >"$unitdir/xcat-journal-forward.service" || return $?
+  systemctl daemon-reload >/dev/null 2>&1
+  systemctl enable xcat-journal-forward.service >/dev/null 2>&1 || return $?
+  # A diskful install runs this script in a chroot, where nothing can start.
+  if ! systemd-detect-virt --quiet --chroot 2>/dev/null; then
+    systemctl restart xcat-journal-forward.service >/dev/null 2>&1
+  fi
+  return 0
+}
+
 #echo "NTYPE=$NTYPE,OSVER=$OSVER,OSTYPE=$OSTYPE"
 
 if [ "$NTYPE" = service ]; then
@@ -429,6 +504,18 @@ fi
 #if [ -e /etc/systemd ]; then
 #  systemdEnabled=1
 #fi
+
+if [ "$(uname -s)" = Linux ] && ! syslog_daemon_installed && type journalctl >/dev/null 2>&1; then
+  if [ -f /etc/xCATMN ]; then
+    logger -t $log_label -p local4.warning "Install: no syslog daemon; the log stays in the journal"
+    exit 0
+  fi
+  [ $isSN -eq 1 ] && logger -t $log_label -p local4.warning \
+    "Install: no syslog daemon; this service node cannot receive the log of its nodes"
+  config_journal_forward "$master" || exit $?
+  logger -t $log_label -p local4.info "Install: journal forwarding to $master setup"
+  exit 0
+fi
 
 # check if this is rsyslog version 8,  setup is different no matter what OS.
 # We only update the /etc/rsyslog.d/remote.conf file to point to the xcatmaster.

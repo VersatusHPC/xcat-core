@@ -74,7 +74,7 @@ EOF
     chmod 0755 "$BATS_TEST_TMPDIR/path/journalctl"
     port=$((20000 + RANDOM % 20000))
     out="$BATS_TEST_TMPDIR/datagrams"
-    socat -u "UDP-RECV:$port,bind=127.0.0.1" "OPEN:$out,creat,append" &
+    socat -u "UDP4-RECV:$port,bind=127.0.0.1" "OPEN:$out,creat,append" &
     rx=$!
     sleep 1
     PATH="$BATS_TEST_TMPDIR/path:$PATH" XCAT_JOURNAL_FORWARD_RUN="$BATS_TEST_TMPDIR" \

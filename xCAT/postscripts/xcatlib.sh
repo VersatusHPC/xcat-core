@@ -1055,6 +1055,37 @@ function xcat_restart_sshd_after_failed_service_restart {
     $sshd_cmd
 }
 
+#---
+# xcat_stop_chroot_sshd
+# Stops the sshd that xcat_restart_sshd_after_failed_service_restart started in the
+# kickstart chroot. Does nothing outside a chroot.
+# The sshd of the installer has a different root and is kept.
+#---
+function xcat_stop_chroot_sshd {
+    local proc="${XCAT_PROC:-/proc}"
+    local root
+    local p
+    local comm
+    local pids=""
+
+    xcat_in_chroot || return 0
+    root=$(stat -L -c %d:%i "${XCAT_ROOT_DIR:-/}" 2>/dev/null) || return 0
+
+    for p in "$proc"/[0-9]*; do
+        comm=$(cat "$p/comm" 2>/dev/null) || continue
+        [ "$comm" = sshd ] || continue
+        [ "$(stat -L -c %d:%i "$p/root/." 2>/dev/null)" = "$root" ] || continue
+        pids="$pids ${p##*/}"
+    done
+    [ -n "$pids" ] || return 0
+
+    # Anaconda reboots while this sshd still has files open in /mnt/sysimage/dev.
+    # systemd then fails to unmount /mnt/sysimage and /mnt/sysroot.
+    kill $pids 2>/dev/null
+    xcat_wait_for_processes_to_exit "$pids" || kill -9 $pids 2>/dev/null
+    return 0
+}
+
 function xcat_decode_credentials {
     sed -e 's/&lt;/</' -e 's/&gt;/>/' -e 's/&amp;/&/' \
         -e 's/&quot/"/' -e "s/&apos;/'/"

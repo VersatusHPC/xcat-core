@@ -76,6 +76,9 @@ Requires: (/usr/sbin/dhcpd if openEuler-release else ((kea and kea-hooks) if (sy
 Requires: radvd
 # On RHEL this pulls in openssh-server, on SLES it pulls in openssh
 Requires: /usr/bin/ssh
+# computes.log and cluster.log come from /etc/rsyslog.d/xcat-*.conf. Leap 16 installs no
+# syslog daemon by default.
+Requires: rsyslog
 %ifnarch s390x
 Requires: /usr/sbin/in.tftpd
 # Stty is only needed for rcons on ppc64 nodes, but for mixed clusters require it on both x and p

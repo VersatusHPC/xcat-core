@@ -21,6 +21,11 @@ setup()
     cp "$(require_repo_file xCAT/postscripts/syslog)" "$(require_repo_file xCAT/postscripts/xcatlib.sh)" "$fixture/tmp/"
 }
 
+teardown()
+{
+    [ -z "${rx:-}" ] || kill "$rx" 2>/dev/null || true
+}
+
 run_syslog()
 {
     run "${sandbox[@]}" /usr/bin/env MASTER="$1" NTYPE=compute OSVER=leap16.0 \

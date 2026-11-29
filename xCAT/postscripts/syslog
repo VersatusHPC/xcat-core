@@ -273,6 +273,96 @@ config_native_rsyslog_receiver()
   return $status
 }
 
+# Exit 0 when rsyslogd accepts global(compatibility.defaults.secure).
+# Older versions reject the parameter as unknown.
+rsyslog_knows_secure_defaults()
+{
+  local probe
+  local status
+  probe=$(mktemp) || return 1
+  printf '%s\n' 'global(compatibility.defaults.secure="backward-compatible")' \
+    'action(type="omfile" file="/dev/null")' >"$probe"
+  rsyslogd -N1 -f "$probe" >/dev/null 2>&1
+  status=$?
+  rm -f "$probe"
+  return $status
+}
+
+#--------------------------------------------------------------------------------
+# declare_plain_tcp_receiver <remote.conf> <rsyslog.conf>
+#   rsyslog 8.2608 and later warn about each imtcp listener in plain TCP mode,
+#   and an explicit streamdriver.mode="0" does not stop the warning. The
+#   global(compatibility.defaults.secure="backward-compatible") policy keeps
+#   plain TCP and stops the warning. Write the policy in the xCAT section
+#   before the first active imtcp line, because rsyslog applies it only to
+#   the listeners that follow it.
+#--------------------------------------------------------------------------------
+declare_plain_tcp_receiver()
+{
+  local remoteconf="$1"
+  local conf_file="$2"
+  local imtcp='^[[:space:]]*([$]ModLoad[[:space:]]+imtcp|[$]InputTCPServerRun|module[(]load="imtcp"|input[(]type="imtcp")'
+  local target=""
+  local f
+
+  for f in "$remoteconf" "$conf_file"; do
+    if [ -f "$f" ] && grep -qE "$imtcp" "$f"; then
+      target="$f"
+      break
+    fi
+  done
+  [ -n "$target" ] || return 0
+
+  # rsyslog rejects a global() parameter that is set twice.
+  grep -qs 'compatibility\.defaults\.secure' "$conf_file" "$(dirname "$remoteconf")"/*.conf && return 0
+  rsyslog_knows_secure_defaults || return 0
+
+  awk -v pattern="$imtcp" -v start="# $xCATSettingsSTART" -v end="# $xCATSettingsEND" '
+    !done && $0 ~ pattern {
+      print start
+      print "global(compatibility.defaults.secure=\"backward-compatible\")"
+      print end
+      done = 1
+    }
+    { print }
+  ' "$target" >"$target.xcattmp" && cat "$target.xcattmp" >"$target"
+  rm -f "$target.xcattmp"
+}
+
+#--------------------------------------------------------------------------------
+# enable_rsyslog_receiver <remote.conf> <rsyslog.conf>
+#   Uncomment the UDP and TCP listeners on port 514 that the distribution ships
+#   commented out, so the management node receives the node logs.
+#--------------------------------------------------------------------------------
+enable_rsyslog_receiver()
+{
+  local remoteconf="$1"
+  local conf_file="$2"
+
+  if [ -f "$remoteconf" ]; then
+    sed -i 's/#\$ModLoad imudp.so/\$ModLoad imudp.so/;
+                   s/#\$UDPServerRun 514/\$UDPServerRun 514/;
+                   s/#\$ModLoad imtcp.so/\$ModLoad imtcp.so/;
+                   s/#\$InputTCPServerRun <port>/\$InputTCPServerRun 514/' "$remoteconf"
+  fi
+
+  if [ -f "$conf_file" ]; then
+    #rhels7.4 ships rsyslogd 8.24.0, which does not ship remote.conf
+    #the relevant sections are included in rsyslog.conf
+    sed -i '/#\$ModLoad \+imudp\|#\$ModLoad \+imtcp\|imudp.so\|imtcp.so/s/^#//;
+                   /#\$InputTCPServerRun\|UDPServerRun.*/s/^#//' "$conf_file"
+
+    #ubuntu16.04 ships rsyslog 8.16.0,which does not ship remote.conf
+    #the configuration for UDP and TCP syslog reception is in rsyslog.conf
+    sed -i 's/#module(load="imudp")/module(load="imudp")/;
+            s/#input(type="imudp" port="514")/input(type="imudp" port="514")/;
+            s/#module(load="imtcp")/module(load="imtcp")/;
+            s/#input(type="imtcp" port="514")/input(type="imtcp" port="514")/' "$conf_file"
+  fi
+
+  declare_plain_tcp_receiver "$remoteconf" "$conf_file"
+}
+
 config_rsyslog_V8()
 {
 
@@ -349,32 +439,8 @@ config_rsyslog_V8()
     # Mark the start of xCAT section
     echo "# $xCATSettingsSTART" >> $conf_file
     echo "# $xCATSettingsInfo" >> $conf_file
-    # Need to uncomment the lines $ModLoad imudp.so and $UDPServerRun 514,
-    # to make the MN be able to receive syslog from remote hosts
-    if ! xcat_is_openeuler "$OSVER" && [ -f "$remoteconf" ]; then
-        ##listen on tcp and udp port to enable receiving the xcat debug logs
-        ##forwarded  via tcp/udp protocol
-        sed -i 's/#\$ModLoad imudp.so/\$ModLoad imudp.so/;
-                       s/#\$UDPServerRun 514/\$UDPServerRun 514/;
-                       s/#\$ModLoad imtcp.so/\$ModLoad imtcp.so/;
-                       s/#\$InputTCPServerRun <port>/\$InputTCPServerRun 514/' $remoteconf
-    fi
-
-
-    ##listen on tcp and udp port to enable receiving the xcat debug logs
-    ##forwarded  via tcp/udp protocol
-    if ! xcat_is_openeuler "$OSVER" && [ -f "$conf_file" ]; then
-        #rhels7.4 ships rsyslogd 8.24.0, which does not ship remote.conf
-        #the relevant sections are included in rsyslog.conf
-        sed -i '/#\$ModLoad \+imudp\|#\$ModLoad \+imtcp\|imudp.so\|imtcp.so/s/^#//;
-                       /#\$InputTCPServerRun\|UDPServerRun.*/s/^#//' $conf_file
-
-        #ubuntu16.04 ships rsyslog 8.16.0,which does not ship remote.conf
-        #the configuration for UDP and TCP syslog reception is in rsyslog.conf
-        sed -i 's/#module(load="imudp")/module(load="imudp")/;
-                s/#input(type="imudp" port="514")/input(type="imudp" port="514")/;
-                s/#module(load="imtcp")/module(load="imtcp")/;
-                s/#input(type="imtcp" port="514")/input(type="imtcp" port="514")/' $conf_file
+    if ! xcat_is_openeuler "$OSVER"; then
+        enable_rsyslog_receiver "$remoteconf" "$conf_file"
     fi
 
     if [ $isSN -eq 1 ] ; then
@@ -408,6 +474,7 @@ config_rsyslog_V8()
         [ -f "$conf_file" ] && sed -i '/#\$ModLoad \+imudp\|imtcp\|imudp.so\|imtcp.so/s/^#//;
                        /#\$InputTCPServerRun\|UDPServerRun.*/s/^#//' $conf_file
         [ -f "$conf_file" ] && sed -i '/mtcp.html/s/^/#/' $conf_file
+        declare_plain_tcp_receiver "$remoteconf" "$conf_file"
         fi
 
         [ -f "/etc/rsyslog.d/xcat-cluster.conf" ] && rm -f "/etc/rsyslog.d/xcat-cluster.conf" ;

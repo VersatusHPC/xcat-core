@@ -158,4 +158,46 @@ sub update_file {
     return 1;
 }
 
+# nodeset on the master rewrites the node boot scripts in place. httpd on a service node takes the
+# length of its reply from stat(), so a cached attribute sends the length of the old script.
+my $TFTPDIR_NO_ATTR_CACHE = 'actimeo=0';
+
+#-------------------------------------------------------------------------------
+
+=head3 tftpdir_mount_options
+
+    Descriptions:
+        Return the options with which a service node mounts the tftpdir of its master.
+    Arguments:
+        $nfsv4: true to ask for NFS version 4
+    Returns:
+        The mount options
+
+=cut
+
+#-------------------------------------------------------------------------------
+sub tftpdir_mount_options {
+    my ($nfsv4) = @_;
+    my $options = $nfsv4 ? 'vers=4,rw,nolock' : 'rw,nolock';
+    return "$options,$TFTPDIR_NO_ATTR_CACHE";
+}
+
+#-------------------------------------------------------------------------------
+
+=head3 tftpdir_fstab_options
+
+    Descriptions:
+        Return the mount options of the tftpdir entry in the fstab of a service node.
+    Arguments:
+        None
+    Returns:
+        The mount options
+
+=cut
+
+#-------------------------------------------------------------------------------
+sub tftpdir_fstab_options {
+    return "timeo=14,intr,$TFTPDIR_NO_ATTR_CACHE";
+}
+
 1;

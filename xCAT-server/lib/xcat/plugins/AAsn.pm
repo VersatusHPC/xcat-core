@@ -1235,12 +1235,9 @@ sub setup_TFTP
 
             # need to  mount the directory
             my $cmd;
-            my $options = "rw,nolock";
             my @nfsv4 = xCAT::TableUtils->get_site_attribute("useNFSv4onAIX");
-            if ($nfsv4[0] && ($nfsv4[0] =~ /1|Yes|yes|YES|Y|y/))
-            {
-                $options = "vers=4,rw,nolock";
-            }
+            my $options = xCAT::FstabUtils::tftpdir_mount_options(
+                ($nfsv4[0] && ($nfsv4[0] =~ /1|Yes|yes|YES|Y|y/)) ? 1 : 0);
             $options = xCAT::SELinux->nfs_mount_options($options, 'tftpdir_t',
                 xCAT::SELinux->runtime_mode());
             $cmd = " mount -o $options $tftphost:$tftpdir $tftpdir";
@@ -1323,7 +1320,8 @@ sub setup_TFTP
 
             # update fstab so that it will restart on reboot
             if (!defined(xCAT::FstabUtils::update_file('/etc/fstab',
-                        "$tftphost:$tftpdir", $tftpdir, 'nfs', 'timeo=14,intr')))
+                        "$tftphost:$tftpdir", $tftpdir, 'nfs',
+                        xCAT::FstabUtils::tftpdir_fstab_options())))
             {
                 xCAT::MsgUtils->message("S", "Cannot update /etc/fstab for $tftpdir.");
             }

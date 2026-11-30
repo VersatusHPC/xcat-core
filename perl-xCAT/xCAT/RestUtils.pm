@@ -54,4 +54,23 @@ sub remote_client
     return ($name // '') . ',' . ($aliases // '');
 }
 
+#---
+# =head3 node_lines
+# Descriptions: Group xdsh output by node. Each line of xdsh output starts with "<node>:".
+# Arguments: @messages -- the output and error messages, in the order xcatd sent them
+# Returns: hash ref of node name to array ref of lines, or undef when no line names a node
+# =cut
+#---
+sub node_lines
+{
+    my (@messages) = @_;
+    my $bynode;
+    foreach (@messages) {
+        if (/^(\S+):(.*)$/) {
+            push @{ $bynode->{$1} }, $2 if ($2 !~ /^\s*$/);
+        }
+    }
+    return $bynode;
+}
+
 1;

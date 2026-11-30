@@ -57,7 +57,8 @@ sub remote_client
 #---
 # =head3 node_lines
 # Descriptions: Group xdsh output by node. Each line of xdsh output starts with "<node>:".
-# Arguments: @messages -- the output and error messages, in the order xcatd sent them
+# Arguments: @messages -- the output and error messages, in the order xcatd sent them;
+#            a message can hold more than one line
 # Returns: hash ref of node name to array ref of lines, or undef when no line names a node
 # =cut
 #---
@@ -65,7 +66,9 @@ sub node_lines
 {
     my (@messages) = @_;
     my $bynode;
-    foreach (@messages) {
+
+    # xdsh sends one read of the stderr pipe as one message, so a message can hold several lines.
+    foreach (map { split /\n/ } @messages) {
         if (/^(\S+):(.*)$/) {
             push @{ $bynode->{$1} }, $2 if ($2 !~ /^\s*$/);
         }

@@ -8,11 +8,12 @@
 # The test runs the module's install script with every dracut helper replaced by a recorder
 # and reads the programs it asks dracut to install.
 
-load 'helpers/shell_source'
+load 'helpers/dracut_module'
 
 record_install()
 {
-    local script="$1"
+    local variant="$1" module="${BATS_TEST_TMPDIR}/module"
+    stage_dracut_module "$variant" "$module"
     log="${BATS_TEST_TMPDIR}/install.log"
     : >"$log"
     (
@@ -21,19 +22,19 @@ record_install()
             eval "$helper() { printf '%s\n' \"\$@\" >>'$log'; return 0; }"
         done
         command_not_found_handle() { return 0; }
-        moddir="${BATS_TEST_TMPDIR}"; drivers=''
-        . "$script" >/dev/null 2>&1 || true
+        moddir="$module"; drivers=''
+        . "$module/install.netboot" >/dev/null 2>&1 || true
     )
 }
 
 @test "the dracut_047 stateless initrd installs grep and no egrep" {
-    record_install "$(require_repo_file 'xCAT-server/share/xcat/netboot/rh/dracut_047/install.netboot')"
+    record_install rh/dracut_047
     grep -qx 'grep' "$log"
     ! grep -qx 'egrep' "$log"
 }
 
 @test "the dracut_033 stateless initrd installs grep and no egrep" {
-    record_install "$(require_repo_file 'xCAT-server/share/xcat/netboot/rh/dracut_033/install.netboot')"
+    record_install rh/dracut_033
     grep -qx 'grep' "$log"
     ! grep -qx 'egrep' "$log"
 }

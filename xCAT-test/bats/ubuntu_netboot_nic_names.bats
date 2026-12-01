@@ -5,12 +5,12 @@
 # The initial ramdisk must give each NIC the name that the booted system gives it, or
 # wait-online waits for a name that no longer exists and fails the boot.
 
-load 'helpers/shell_source'
+load 'helpers/dracut_module'
 
 setup()
 {
-    INSTALL="$(require_repo_file 'xCAT-server/share/xcat/netboot/ubuntu/dracut/install.netboot')"
-    MOD="$(dirname "$INSTALL")"
+    MOD="${BATS_TEST_TMPDIR}/module"
+    stage_dracut_module ubuntu/dracut "$MOD"
     LOG="${BATS_TEST_TMPDIR}/installed"
     : >"$LOG"
     LIBNET="${BATS_TEST_TMPDIR}/lib/systemd/network"

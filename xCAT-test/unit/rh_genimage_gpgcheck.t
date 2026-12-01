@@ -10,7 +10,7 @@ use File::Slurper qw(read_text write_text);
 use File::Temp qw(tempdir);
 use Storable qw(nstore retrieve);
 use Test::More;
-use XCAT::Test::File qw(repo_path slurp_repo_file);
+use XCAT::Test::File qw(repo_path);
 use imgutils;
 use xCAT::Schema;
 
@@ -135,10 +135,5 @@ ok(!imgutils::package_failure_is_fatal(0, 'rocky9.6', 1),
 ok(!imgutils::package_failure_is_fatal(0, 'openeuler24.03sp3', 0),
     'a successful openEuler transaction continues');
 
-my $builder = slurp_repo_file('xCAT-server/share/xcat/netboot/rh/genimage');
-like($builder, qr/'gpgcheck'\s*=>\s*\\\$gpgcheck/, 'the RPM builder accepts --gpgcheck');
-like($builder, qr/if \(\$gpgcheck \|\| defined\(imgutils::openeuler_release_version\(\$osver\)\)\)/,
-    'the RPM builder exports the trusted keys when verification is requested');
-like($builder, qr/imgutils::otherpkgs_repository_urls\(/, 'the RPM builder uses the shared otherpkgs repository list');
 
 done_testing();

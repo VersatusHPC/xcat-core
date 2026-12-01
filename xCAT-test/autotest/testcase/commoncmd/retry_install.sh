@@ -79,7 +79,7 @@ since_mark() {
 node_fetched_install_config() {
     local node=$1 marks=$2 f
     for f in $HTTP_ACCESS_LOGS; do
-        if since_mark "$f" "$marks" | grep -q -E "GET /install/autoinst/${node}([. ?]|$)"; then
+        if since_mark "$f" "$marks" | grep -q -E "GET /install/autoinst/${node}([./ ?]|$)"; then
             return 0
         fi
     done

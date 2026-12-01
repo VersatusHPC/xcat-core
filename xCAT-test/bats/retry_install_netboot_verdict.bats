@@ -37,6 +37,13 @@ setup()
     [ "$status" -eq 0 ]
 }
 
+@test "a Subiquity NoCloud fetch of the user-data counts" {
+    marks="$(bash -c "source '$SCRIPT'; log_marks")"
+    printf '%s\n' '192.0.2.22 - - "GET /install/autoinst/cn01/user-data HTTP/1.1" 200 8510 "-" "Cloud-Init/24.2"' >>"$LOG"
+    run bash -c "source '$SCRIPT'; node_fetched_install_config $NODE '$marks'"
+    [ "$status" -eq 0 ]
+}
+
 @test "a fetch by another node does not count" {
     marks="$(bash -c "source '$SCRIPT'; log_marks")"
     printf '%s\n' '192.0.2.23 - - "GET /install/autoinst/cn011 HTTP/1.1" 200 4096' >>"$LOG"

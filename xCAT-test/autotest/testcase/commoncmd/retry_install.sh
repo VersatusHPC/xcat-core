@@ -35,6 +35,70 @@ node_pingable() {
     return 1
 }
 
+# The web server logs of the management node (Debian, then Red Hat and SUSE), and the directory
+# where goconserver writes the node consoles. Overridable so a test can use its own files.
+HTTP_ACCESS_LOGS=${HTTP_ACCESS_LOGS:-"/var/log/apache2/access.log /var/log/httpd/access_log /var/log/apache2/access_log"}
+CONSOLE_LOG_DIR=${CONSOLE_LOG_DIR:-/var/log/consoles}
+
+#--- log_marks
+# Descriptions: the current size of each log that the verdict reads, as "file:bytes" words.
+#   Lines written before the mark belong to an earlier install.
+# Arguments: none
+# Returns: prints the marks
+#---
+log_marks() {
+    local f
+    for f in $HTTP_ACCESS_LOGS "$CONSOLE_LOG_DIR"/*.log; do
+        [ -f "$f" ] && printf '%s:%s ' "$f" "$(stat -c %s "$f")"
+    done
+    echo
+}
+
+#--- since_mark
+# Descriptions: print the part of a file that was written after its mark.
+# Arguments: $1 - the file, $2 - the marks from log_marks
+# Returns: 0, also when the file does not exist
+#---
+since_mark() {
+    local file=$1 marks=$2 m offset=0
+    [ -f "$file" ] || return 0
+    for m in $marks; do
+        if [ "${m%:*}" = "$file" ]; then
+            offset=${m##*:}
+        fi
+    done
+    tail -c +$((offset + 1)) "$file"
+}
+
+#--- node_fetched_install_config
+# Descriptions: whether the node requested its install configuration from the web server after
+#   the mark. Subiquity sends no status before booted, so the node status cannot say this.
+# Arguments: $1 - the node, $2 - the marks from log_marks
+# Returns: 0 if the node made the request, 1 if not
+#---
+node_fetched_install_config() {
+    local node=$1 marks=$2 f
+    for f in $HTTP_ACCESS_LOGS; do
+        if since_mark "$f" "$marks" | grep -q -E "GET /install/autoinst/${node}([./ ?]|$)"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+#--- installer_errors
+# Descriptions: print the apt errors that the installer wrote to the node console after the mark.
+# Arguments: $1 - the node, $2 - the marks from log_marks
+# Returns: 0
+#---
+installer_errors() {
+    local node=$1 marks=$2
+    since_mark "$CONSOLE_LOG_DIR/$node.log" "$marks" \
+        | grep -a -E 'Err:[0-9]+ |E: |Cannot initiate the connection|Failed to fetch|Could not resolve' \
+        | tail -n 10
+    return 0
+}
+
 # Sourcing stops here. BASH_SOURCE[0] differs from $0 only when this file is sourced, so a bats
 # test can drive node_pingable without running a provisioning loop -- and without the lsdef below,
 # which needs an xCAT database.
@@ -72,6 +136,7 @@ do
         ssh $vmhost virsh list
     fi
 
+    marks=$(log_marks)
     echo "rinstall $node osimage=$osimage"
     rinstall $node osimage=$osimage
     if [ $? != 0 ];then
@@ -113,8 +178,20 @@ do
 
     # Another rinstall does not change the DHCP, TFTP or firmware path that the node never used.
     if [[ $tobooted -ne 0 && $netbooted -eq 0 ]]; then
-        echo "$node never netbooted: the status stayed powering-on for the whole try. Not retrying."
-        exit 1
+        if node_fetched_install_config "$node" "$marks"; then
+            netbooted=1
+            echo "$node netbooted and fetched its install configuration, but did not reach booted in $wait_for_provision min."
+        else
+            echo "$node never netbooted: the status stayed powering-on and the node requested no install configuration. Not retrying."
+            exit 1
+        fi
+    fi
+    if [[ $tobooted -ne 0 ]]; then
+        errors=$(installer_errors "$node" "$marks")
+        if [ -n "$errors" ]; then
+            echo "The installer on $node reported these apt errors:"
+            echo "$errors"
+        fi
     fi
 
     # "nodeset next" sets currstate to boot when the installer finishes. A node that booted its old disk keeps "install".

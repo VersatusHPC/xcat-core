@@ -27,6 +27,9 @@ sub start_action {
 
     return 'build'   unless $ready;
     return 'restart' unless $running;
+    # goconserver reads its TLS files only at start, and xcatconfig -c writes them again.
+    return 'restart' unless defined $started;
+    return 'restart' if grep { defined $_ && $_ >= $started } @tls_mtimes;
     return '';
 }
 

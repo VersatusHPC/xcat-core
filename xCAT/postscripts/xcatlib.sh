@@ -1134,14 +1134,18 @@ function xcat_install_hostkey {
     local key=$2
 
     if ! grep -q "PRIVATE KEY" "$new" 2>/dev/null ||
-        ! ssh-keygen -y -f "$new" -P "" >/dev/null 2>&1; then
-        rm -f "$new"
+        ! ssh-keygen -y -f "$new" -P "" >"$new.pub" 2>/dev/null; then
+        rm -f "$new" "$new.pub"
         return 1
     fi
+    chmod 644 "$new.pub"
+    chown root "$new.pub"
+
+    # sshd reads <key> and <key>.pub for each connection, and logs an error
+    # when they differ. It accepts a private key with no .pub file.
+    rm -f "$key.pub"
     mv -f "$new" "$key"
-    ssh-keygen -y -f "$key" -P "" >"$key.pub"
-    chmod 644 "$key.pub"
-    chown root "$key.pub"
+    mv -f "$new.pub" "$key.pub"
 }
 
 function xcat_filter_credentials {

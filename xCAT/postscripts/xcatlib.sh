@@ -1123,6 +1123,27 @@ function xcat_decode_credentials {
         -e 's/&quot/"/' -e "s/&apos;/'/"
 }
 
+#--------------------------------------------------------------------------------
+# xcat_install_hostkey <new> <key>
+#   Installs the private host key in file <new> as <key>, and writes <key>.pub.
+#   A file that does not hold a usable private key is deleted, and <key> stays.
+#   Returns 0 when <key> was replaced, 1 otherwise.
+#--------------------------------------------------------------------------------
+function xcat_install_hostkey {
+    local new=$1
+    local key=$2
+
+    if ! grep -q "PRIVATE KEY" "$new" 2>/dev/null ||
+        ! ssh-keygen -y -f "$new" -P "" >/dev/null 2>&1; then
+        rm -f "$new"
+        return 1
+    fi
+    mv -f "$new" "$key"
+    ssh-keygen -y -f "$key" -P "" >"$key.pub"
+    chmod 644 "$key.pub"
+    chown root "$key.pub"
+}
+
 function xcat_filter_credentials {
     grep -E -v '</{0,1}xcatresponse>|</{0,1}serverdone>' |
         xcat_decode_credentials

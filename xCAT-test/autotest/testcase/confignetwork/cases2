@@ -1,6 +1,7 @@
 start:confignetwork_roce_rxe
 description:confignetwork configures a RoCE nic from the nics table: its IP, a soft-RoCE (rdma_rxe) link on it, and a RoCE v2 GID for the nic IP on that link. rping and ib_send_bw then run between the CN and the MN over that link.
 label:others,network,roce
+os:rhels,openeuler
 cmd:lsdef $$CN;if [ $? -eq 0 ]; then lsdef -l $$CN -z >/tmp/CN.roce.stanza ;fi
 check:rc==0
 cmd:dnf -y install rdma-core librdmacm-utils perftest

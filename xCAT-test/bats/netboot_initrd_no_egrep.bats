@@ -23,7 +23,10 @@ record_install()
         command_not_found_handle() { return 0; }
         moddir="${BATS_TEST_TMPDIR}"; drivers=''
         . "$script" >/dev/null 2>&1 || true
-    )
+    ) || true
+    # The scratch moddir holds none of the module files, so the script can exit
+    # before its end. The dracut_install lines are at the top and are recorded.
+    grep -q . "$log"
 }
 
 @test "the dracut_047 stateless initrd installs grep and no egrep" {

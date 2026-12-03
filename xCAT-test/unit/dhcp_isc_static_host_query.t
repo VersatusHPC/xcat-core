@@ -210,27 +210,29 @@ is($responses[0]->{errorcode}->[0], 1, 'the query fails when dhcpd.conf cannot b
     no warnings 'once';
     $xCAT_plugin::dhcp::dhcpconffile = $conffile;
 }
+# listnode_lines <node>: the lines a `makedhcp -q <node>` prints, and whether listnode returned.
 # MsgUtils moves the lines to info and empties the response after the callback returns.
-my @absent;
-eval {
-    local $SIG{ALRM} = sub { die "listnode did not return\n" };
-    alarm 20;
-    xCAT_plugin::dhcp::listnode('absent-node', sub { push @absent, map { @{ $_[0]->{$_} || [] } } qw(info data) });
+sub listnode_lines {
+    my ($node) = @_;
+    my @lines;
+    my $returned = eval {
+        local $SIG{ALRM} = sub { die "listnode did not return\n" };
+        alarm 20;
+        xCAT_plugin::dhcp::listnode($node, sub { push @lines, map { @{ $_[0]->{$_} || [] } } qw(info data) });
+        alarm 0;
+        1;
+    };
     alarm 0;
-    1;
-};
-alarm 0;
+    diag($@) unless $returned;
+    return ($returned, @lines);
+}
+
+my ($absent_returned, @absent) = listnode_lines('absent-node');
+ok($absent_returned, 'a query for a node without a reservation returns');
 is_deeply(\@absent, [], 'a query for a node without a reservation prints nothing');
 
-my @present;
-eval {
-    local $SIG{ALRM} = sub { die "listnode did not return\n" };
-    alarm 20;
-    xCAT_plugin::dhcp::listnode('xcat30-cn', sub { push @present, map { @{ $_[0]->{$_} || [] } } qw(info data) });
-    alarm 0;
-    1;
-};
-alarm 0;
+my ($present_returned, @present) = listnode_lines('xcat30-cn');
+ok($present_returned, 'a query for a node with a reservation returns');
 like(join("\n", @present), qr/^xcat30-cn: ip-address = 192\.168\.201\.30/m,
     'a query for a node with a reservation prints its address');
 

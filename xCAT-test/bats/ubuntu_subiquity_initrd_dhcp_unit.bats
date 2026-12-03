@@ -36,11 +36,25 @@ late_command()
     printf '%s\n' "$line"
 }
 
+# refuse_host_paths <command> -- fail when the command names an absolute path outside the test
+# tree. The command runs as the user of the test, which is root in CI.
+refuse_host_paths()
+{
+    local path
+    while IFS= read -r path; do
+        case $path in
+            "$BATS_TEST_TMPDIR"/* | /dev/null) ;;
+            *) echo "the late-command names $path, outside the test tree"; return 1 ;;
+        esac
+    done < <(printf '%s\n' "$1" | grep -oE '(^|[[:space:]])/[^[:space:];]*' | sed 's/^[[:space:]]*//')
+}
+
 run_late_command()
 {
     local cmd
     cmd="$(late_command "$1")" || { echo "no late-command in $1.subiquity.tmpl masks $UNIT"; return 1; }
     cmd="${cmd//\/target/$TARGET}"
+    refuse_host_paths "$cmd" || return 1
     bash -c "curtin() { printf '%s\n' \"\$*\" >>'$CURTIN_LOG'; }
 set -e
 $cmd"

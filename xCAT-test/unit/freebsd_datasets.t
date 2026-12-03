@@ -1,6 +1,9 @@
 #!/usr/bin/env perl
 use strict;
 use warnings;
+# The FreeBSD modules refuse group-writable files. The fixtures model an administrator
+# tree, so their modes must not depend on the umask of the caller.
+BEGIN { umask(022) }
 use FindBin;
 use lib "$FindBin::Bin/../../xCAT-server/lib/perl", "$FindBin::Bin/../../perl-xCAT";
 use lib grep { defined($_) } $ENV{XCAT_FREEBSD_CONFIG_MODULE_DIR};
@@ -12,16 +15,11 @@ use Test::More;
 use xCAT::FreeBSDConfig;
 use xCAT::FreeBSDPkg;
 use xCAT::FreeBSDStorage;
+use lib "$FindBin::Bin/../lib";
+use XCAT::Test::File qw(write_file);
 
 my $root = abs_path(tempdir(CLEANUP => 1));
 my $scripts = abs_path("$FindBin::Bin/../../xCAT/postscripts");
-sub write_file {
-    my ($path, $text) = @_;
-    open(my $file, '>', $path) or croak $!;
-    print {$file} $text or croak $!;
-    close($file) or croak $!;
-    return $path;
-}
 write_file("$root/key.pub", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPu2fQbGvNixfzG3hYrKcXFP6eZDrZMDnuES0GhLWDPE\n");
 write_file("$root/settings", "authorized_keys_file=$root/key.pub\n");
 my $os = "[os]\nfilesystem=zfs\nzfs_topology=mirror\nzfs_vdevs=vtbd0\@OS0,vtbd1\@OS1\nswap_mode=none\n";

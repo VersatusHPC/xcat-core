@@ -58,9 +58,11 @@ sub choose {
         Select the backend for site.dhcpbackend=auto. ISC wins whenever its server
         is installed, and Kea is used otherwise. The packages decide, not the platform:
         EL10 ships only Kea, and the Ubuntu metapackage installs ISC where the
-        archive carries it.
+        archive carries it. A management node where makedhcp already configured an
+        installed Kea keeps Kea.
     Arguments:
-        available => { isc => 0|1 } overrides the probe for dhcpd (optional).
+        available  => { isc => 0|1, kea => 0|1 } overrides the probes (optional).
+        kea_config => path of the Kea DHCPv4 configuration (optional).
     Returns:
         'isc' or 'kea'.
 
@@ -70,7 +72,30 @@ sub choose {
 sub default_backend {
     my ( $class, %args ) = @_;
 
+    return 'kea' if $class->kea_configured(%args) && $class->available( 'kea', %args );
     return $class->available( 'isc', %args ) ? 'isc' : 'kea';
+}
+
+#--------------------------------------------------------------------------------
+
+=head3 kea_configured
+
+    Descriptions:
+        Tell if makedhcp already wrote the Kea DHCPv4 configuration on this node.
+        Each write renames the file it replaces to <file>.xcatbak.
+    Arguments:
+        kea_config => path of the Kea DHCPv4 configuration (optional).
+    Returns:
+        1 or 0.
+
+=cut
+
+#--------------------------------------------------------------------------------
+sub kea_configured {
+    my ( $class, %args ) = @_;
+
+    my $config = $args{kea_config} || '/etc/kea/kea-dhcp4.conf';
+    return -e "$config.xcatbak" ? 1 : 0;
 }
 
 sub available {

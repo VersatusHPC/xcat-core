@@ -1046,7 +1046,8 @@ passed as argument rather than by table value',
 " dhcpbackend:  The DHCP implementation used by makedhcp. Valid values are auto,\n" .
 "               isc, and kea. The default is auto. In auto mode, xCAT uses ISC\n" .
 "               DHCP when the ISC server (dhcpd) is installed, and Kea DHCP\n" .
-"               otherwise.\n\n" .
+"               otherwise. A node where makedhcp already configured Kea keeps\n" .
+"               Kea while Kea is installed.\n\n" .
 " keacontrolagent:  Whether makedhcp should generate Kea Control Agent socket\n" .
 "                  configuration. Valid values are 1/yes/true/enabled or\n" .
 "                  0/no/false/disabled. The default is disabled; host\n" .

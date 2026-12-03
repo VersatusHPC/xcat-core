@@ -2313,8 +2313,9 @@ sub agama_noip_files
 
     # The MN has no address for these NICs. The other NICs keep the automatic profile, because
     # the boot NIC can depend on it.
-    my $content = '[main]\nno-auto-default=' . join(',', @specs) . '\n';
-    return '{ "destination": "/etc/NetworkManager/conf.d/xcat-noip.conf", "content": "' . $content . '" }';
+    my $content = "[main]\nno-auto-default=" . join(',', @specs) . "\n";
+    return '{ "destination": ' . json_string('/etc/NetworkManager/conf.d/xcat-noip.conf')
+      . ', "content": ' . json_string($content) . ' }';
 }
 
 # ubuntu_autoinstall_packages: the packages of the pkglist records (whole lines, as

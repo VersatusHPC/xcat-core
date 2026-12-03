@@ -28,6 +28,9 @@ require xCAT::NetworkUtils;
 require xCAT::OpenHPCUtils;
 use xCAT::NodeRange;
 
+# The file that marks an EL management node. A test sets it to a path it controls.
+our $REDHAT_RELEASE = '/etc/redhat-release';
+
 my $USAGE = "Usage: mkopenhpc -r <repository directory> [-p <partition>] <noderange>\n       mkopenhpc [-h|--help]";
 
 #-------------------------------------------------------
@@ -123,7 +126,7 @@ sub process_request
     return error($callback, "The repository directory is missing.\n$USAGE") unless $repo;
     return error($callback, "$repo is not a repository directory.") unless -d "$repo/repodata";
     return error($callback, "Bad partition name '$partition'.") unless $partition =~ /^[\w.-]+$/;
-    return error($callback, 'mkopenhpc runs on an EL management node.') unless -f '/etc/redhat-release';
+    return error($callback, 'mkopenhpc runs on an EL management node.') unless -f $REDHAT_RELEASE;
 
     my $typetab = xCAT::Table->new('nodetype');
     my $types = $typetab ? $typetab->getNodesAttribs(\@nodes, [ 'os', 'arch' ]) : {};

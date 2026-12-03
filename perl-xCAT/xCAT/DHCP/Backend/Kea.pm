@@ -850,16 +850,23 @@ sub control_agent_post {
       . "Content-Length: " . length($body) . "\r\n"
       . "Connection: close\r\n\r\n"
       . $body;
-    my $raw = '';
-    my $ok = eval {
-        local $SIG{ALRM} = sub { die "timeout\n" };
-        alarm($timeout);
-        print {$sock} $request;
-        while ( defined( my $line = <$sock> ) ) { $raw .= $line; }
-        alarm(0);
-        1;
-    };
-    alarm(0);
+
+    # xcatd times its own work with alarm, so the timeout is a deadline on select, not an alarm.
+    require IO::Select;
+    my $select   = IO::Select->new($sock);
+    my $deadline = time() + $timeout;
+    my $raw      = '';
+    my $ok       = 0;
+    if ( print {$sock} $request ) {
+        while (1) {
+            my $left = $deadline - time();
+            last if $left <= 0 or !$select->can_read($left);
+            my $n = sysread( $sock, my $buf, 65536 );
+            last unless defined $n;
+            if ( $n == 0 ) { $ok = 1; last; }
+            $raw .= $buf;
+        }
+    }
     close($sock);
     return { success => 0, status => 599, reason => "Control Agent request timed out" } unless $ok;
     return $self->parse_http_response($raw);

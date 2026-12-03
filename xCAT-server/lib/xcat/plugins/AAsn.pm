@@ -1223,11 +1223,9 @@ sub setup_TFTP
             # need to  mount the directory
             my $cmd;
             my @nfsv4 = xCAT::TableUtils->get_site_attribute("useNFSv4onAIX");
-            my $options = xCAT::FstabUtils::tftpdir_mount_options(
-                ($nfsv4[0] && ($nfsv4[0] =~ /1|Yes|yes|YES|Y|y/)) ? 1 : 0);
-            $options = xCAT::SELinux->nfs_mount_options($options, 'tftpdir_t',
+            $cmd = xCAT::FstabUtils::tftpdir_mount_command($tftphost, $tftpdir,
+                ($nfsv4[0] && ($nfsv4[0] =~ /1|Yes|yes|YES|Y|y/)) ? 1 : 0,
                 xCAT::SELinux->runtime_mode());
-            $cmd = " mount -o $options $tftphost:$tftpdir $tftpdir";
             system $cmd;
             if ($? > 0)
             {    # error

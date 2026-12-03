@@ -175,6 +175,31 @@ sub tftpdir_mount_options {
 
 #-------------------------------------------------------------------------------
 
+=head3 tftpdir_mount_command
+
+    Descriptions:
+        Return the command with which a service node mounts the tftpdir of its master.
+    Arguments:
+        $tftphost:     the NFS server of the tftpdir
+        $tftpdir:      the tftpdir, the same path on both sides
+        $nfsv4:        true to ask for NFS version 4
+        $selinux_mode: the SELinux mode of the service node, or undef
+    Returns:
+        The mount command
+
+=cut
+
+#-------------------------------------------------------------------------------
+sub tftpdir_mount_command {
+    my ($tftphost, $tftpdir, $nfsv4, $selinux_mode) = @_;
+    require xCAT::SELinux;
+    my $options = xCAT::SELinux->nfs_mount_options(tftpdir_mount_options($nfsv4),
+        'tftpdir_t', $selinux_mode);
+    return "mount -o $options $tftphost:$tftpdir $tftpdir";
+}
+
+#-------------------------------------------------------------------------------
+
 =head3 tftpdir_fstab_options
 
     Descriptions:

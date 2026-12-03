@@ -47,7 +47,7 @@ With ``-s snmp``, ``switchdiscover`` reads the system description (sysDescr) and
 
 Before the scan:
 
-* Install ``snmpwalk`` on the management node: ``net-snmp-utils`` on EL, ``net-snmp`` on openEuler and SLES, ``snmp`` on Ubuntu. Without it, the scan stops with ``snmpwalk is not available``.
+* The ``xCAT`` package installs ``snmpwalk`` on the management node: ``net-snmp-utils`` on EL, ``net-snmp`` on openEuler and SLES, ``snmp`` on Ubuntu. An older management node without it stops the scan with ``snmpwalk is not available``.
 * Enable SNMPv1 read access on the switch. ``switchdiscover`` tries the community from ``-c``, then the ``snmpc`` site attribute, then ``public``. For example, on the switch: ::
 
     snmp-server community public RO

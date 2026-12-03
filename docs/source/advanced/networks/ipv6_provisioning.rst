@@ -108,6 +108,14 @@ Ubuntu, diskful   ``ip6=dhcp``, and casper runs ``dhcpcd -6`` as a third client
 SLES, openSUSE    ``ipv6only=1 hostip=<address>/<prefix>``, from ``static_ipv6_boot_args``
 ================  =========================================================================
 
+An Ubuntu diskless node gets no DHCP lease in the initial ramdisk, so ``nodeset`` also
+writes ``nameserver=`` and ``XCATDOMAIN=`` on the kernel command line. The node uses them to
+resolve the management node name in ``imgurl``.
+
+xCAT 2.21 does not support Ubuntu diskful nodes on an IPv6-only provisioning network. The
+installer writes the system to disk, but the node does not complete the post-installation
+steps. Provision Ubuntu diskful nodes over IPv4.
+
 A BMC on an IPv6 address
 ------------------------
 

@@ -10,7 +10,9 @@ use warnings;
 use FindBin;
 use lib "$FindBin::Bin/../../perl-xCAT";
 
-use Test::More tests => 12;
+use IO::Socket::IP;
+use POSIX ();
+use Test::More tests => 16;
 
 use xCAT::DHCP::Backend::Kea;
 
@@ -40,3 +42,45 @@ my $bad = $backend->parse_http_response("HTTP/1.1 403 Forbidden\r\n\r\nno");
 ok( !$bad->{success}, 'a 403 response is a failure' );
 is( $bad->{reason}, '403 Forbidden', 'the failure carries the status line' );
 ok( !$backend->parse_http_response('')->{success}, 'an empty response is a failure' );
+
+# One request against a Control Agent on the loopback, served by a forked child.
+sub serve_once {
+    my ($reply) = @_;
+    my $listen = IO::Socket::IP->new( LocalHost => '127.0.0.1', LocalPort => 0, Listen => 1, ReuseAddr => 1 )
+      or die "listen: $@";
+    my $port = $listen->sockport;
+    my $pid  = fork() // die "fork: $!";
+    if ( !$pid ) {
+        my $conn = $listen->accept;
+        my $req  = '';
+        while ( defined( my $line = <$conn> ) ) {
+            $req .= $line;
+            last if $line =~ /^\r?\n$/;
+        }
+        print {$conn} $reply;
+        close($conn);
+        POSIX::_exit(0);
+    }
+    close($listen);
+    return ( $port, $pid );
+}
+
+{
+    my ( $port, $pid ) = serve_once("HTTP/1.0 200 OK\r\nContent-Length: 14\r\n\r\n[{\"result\":0}]");
+    my $rsp = $backend->control_agent_post( '{}', host => '127.0.0.1', port => $port, timeout => 5 );
+    waitpid( $pid, 0 );
+    ok( $rsp->{success}, 'a POST to a Control Agent on the loopback succeeds' );
+    is( $rsp->{content}, '[{"result":0}]', 'the POST returns the body the Control Agent sent' );
+}
+
+# makedhcp runs inside xcatd, which times its own work with alarm. The client must not cancel it.
+{
+    my ( $port, $pid ) = serve_once("HTTP/1.0 200 OK\r\n\r\n[]");
+    local $SIG{ALRM} = sub { die "caller alarm\n" };
+    alarm(60);
+    my $rsp  = $backend->control_agent_post( '{}', host => '127.0.0.1', port => $port, timeout => 5 );
+    my $left = alarm(0);
+    waitpid( $pid, 0 );
+    ok( $rsp->{success}, 'the POST succeeds while the caller has an alarm set' );
+    ok( $left > 0, 'the alarm that the caller set is still pending after the POST' );
+}

@@ -44,6 +44,24 @@ run_syslog()
     [ -x "$fixture/run/xcat-journal-forward" ]
 }
 
+@test "a management node with no syslog daemon keeps its journal" {
+    touch "$fixture/etc/xCATMN"
+    run_syslog 192.0.2.1
+    [ "$status" -eq 0 ]
+    [ ! -e "$fixture/etc/systemd/system/xcat-journal-forward.service" ]
+    grep -q 'logger .*-p local4.warning Install: no syslog daemon; the log stays in the journal' "$fixture/calls.log"
+}
+
+@test "a service node with no syslog daemon forwards its journal and says it cannot receive" {
+    run "${sandbox[@]}" /usr/bin/env MASTER=192.0.2.1 NTYPE=service OSVER=leap16.0 \
+        XCAT_JOURNAL_FORWARD_BIN=/run/xcat-journal-forward /bin/bash /tmp/syslog
+    [ "$status" -eq 0 ]
+    grep -qx 'ExecStart=/run/xcat-journal-forward 192.0.2.1 514' \
+        "$fixture/etc/systemd/system/xcat-journal-forward.service"
+    grep -q 'logger .*-p local4.warning Install: no syslog daemon; this service node cannot receive the log of its nodes' \
+        "$fixture/calls.log"
+}
+
 @test "an IPv6 master is passed to the forwarder without brackets" {
     run_syslog 'fd00:172::1'
     [ "$status" -eq 0 ]

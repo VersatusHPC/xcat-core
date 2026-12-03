@@ -87,7 +87,7 @@ cmd:rm -rf /tmp/xcattest-fwprobe
 end
 
 start:configfirewall_ipv6_run
-description:Runs last on the IPv6 leaf, after the IPv6 discovery and provisioning cases. firewalld runs on the MN and entered the active state before the first xcattest run on this MN started, so firewalld ran through every case of the run without a stop. The command holds no hash sign, because xcattest cuts a cmd line at the first one. The MN NIC to the IPv6 address of the CN is in the trusted zone, which passes DHCPv6, ICMPv6 and router advertisements
+description:Run it last, after the IPv6 discovery and provisioning cases. firewalld runs on the MN and entered the active state before the first xcattest run on this MN started, so firewalld ran through every case of the run without a stop. The command holds no hash sign, because xcattest cuts a cmd line at the first one. The MN NIC to the IPv6 address of the CN is in the trusted zone, which passes DHCPv6, ICMPv6 and router advertisements
 label:firewall
 os:rhels
 cmd:firewall-cmd --state

@@ -40,6 +40,20 @@ _dracut_install_opt() {
     fi
 }
 
+# chronyd logs a failure at start for each file that chrony.conf names and the image does not
+# carry. Genesis uses no NTP authentication, and the package installs the image root-owned, so
+# the key file of the build root would be unreadable to _chrony. Leave the keyfile directive out.
+# From 23.10 on, right/UTC is in tzdata-legacy, which the build root installs only when the
+# release carries it.
+_xcat_install_chrony_files() {
+    local root="${dracutsysrootdir:-}"
+    if [[ -f ${initdir}/etc/chrony/chrony.conf ]]; then
+        sed -i '/^[[:space:]]*keyfile[[:space:]]/d' "${initdir}/etc/chrony/chrony.conf"
+    fi
+    [[ -e $root/usr/share/zoneinfo/right/UTC ]] && inst_simple /usr/share/zoneinfo/right/UTC
+    return 0
+}
+
 # openssl req reads the config file at OPENSSLDIR/openssl.cnf and exits 1 without it, so the
 # node makes no certificate request. dracut_install copies the program and its libraries only.
 # OPENSSLDIR is /usr/lib/ssl on Ubuntu and /etc/pki/tls on EL, so ask openssl where it looks.
@@ -678,6 +692,7 @@ install() {
     _dracut_install_opt /etc/chrony.conf
     _dracut_install_opt /etc/chrony/chrony.conf
     _dracut_install_opt /etc/chrony.keys
+    _xcat_install_chrony_files
     _dracut_install_opt /run/rpcbind
     _dracut_install_opt /etc/systemd/system.conf
     dracut_install /etc/netconfig rpcbind /etc/host.conf

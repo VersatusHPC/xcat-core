@@ -13,7 +13,6 @@ arch=$2
 src="${os}-${arch}-netboot-compute"
 img="${os}-${arch}-netboot-gpgtest"
 imgdir="/install/netboot/${os}/${arch}/gpgtest"
-work="/tmp/genimage_gpgcheck_unsigned"
 nvr="hostname-999-1.xcatgpgtest"
 
 fail() { echo "genimage_gpgcheck_unsigned: $*" >&2; exit 1; }
@@ -22,7 +21,8 @@ cleanup()
 {
     rmimage "$img" >/dev/null 2>&1
     rmdef -t osimage -o "$img" >/dev/null 2>&1
-    rm -rf "$imgdir" "$work" "/tftpboot/xcat/osimage/$img"
+    rm -rf "$imgdir" "/tftpboot/xcat/osimage/$img"
+    if [ -n "$work" ]; then rm -rf "$work"; fi
 }
 trap cleanup EXIT
 
@@ -31,6 +31,8 @@ command -v rpmbuild >/dev/null || fail "no rpmbuild"
 createrepo=$(command -v createrepo_c || command -v createrepo) || fail "no createrepo"
 cleanup
 
+# The case runs as root. A fixed name under /tmp could be a link that another user planted.
+work=$(mktemp -d /tmp/genimage_gpgcheck_unsigned.XXXXXX) || fail "cannot create a work directory"
 mkdir -p "$work/rpmbuild/SPECS" "$work/otherpkgs/gpgtest" || fail "cannot create $work"
 cat >"$work/rpmbuild/SPECS/hostname.spec" <<SPEC
 Name: hostname

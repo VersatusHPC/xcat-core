@@ -386,6 +386,7 @@ if($onlyinitrd){
     close($yumconfig);
     mkpath "$rootimg_dir/etc";
     eval { imgutils::disable_grub_os_prober($rootimg_dir); 1 } or xdie($@);
+    eval { imgutils::write_dracut_no_hostonly($rootimg_dir) } or xdie($@);
 
 
     my $fd;

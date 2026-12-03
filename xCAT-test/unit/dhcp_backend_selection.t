@@ -4,9 +4,13 @@ use warnings;
 use FindBin;
 use lib "$FindBin::Bin/../../perl-xCAT";
 
+use File::Temp qw(tempdir);
 use Test::More;
 
 use xCAT::DHCP::Backend;
+
+# No Kea configuration that xCAT wrote, whatever the test host carries in /etc/kea.
+my $no_kea_config = tempdir( CLEANUP => 1 ) . '/kea-dhcp4.conf';
 
 is( xCAT::DHCP::Backend->normalize(undef), 'auto', 'undefined backend defaults to auto' );
 is( xCAT::DHCP::Backend->normalize(' ISC '), 'isc', 'backend values are trimmed and lowercased' );
@@ -28,18 +32,35 @@ my @auto = (
 for my $case (@auto) {
     my ( $label, $platform, $available, $want ) = @$case;
 
-    is( xCAT::DHCP::Backend->default_backend( %$platform, available => $available ),
+    is( xCAT::DHCP::Backend->default_backend( %$platform, available => $available, kea_config => $no_kea_config ),
         $want, "default_backend: $label selects $want" );
 
     my $sel = xCAT::DHCP::Backend->choose(
         requested       => 'auto',
         check_available => 1,
         available       => $available,
+        kea_config      => $no_kea_config,
         %$platform,
     );
     ok( !$sel->{error}, "choose auto: $label has no error" );
     is( $sel->{name}, $want, "choose auto: $label selects $want" );
     is( $sel->{requested}, 'auto', "choose auto: $label keeps the request as auto" );
+}
+
+# A management node where makedhcp already wrote the Kea configuration keeps Kea under auto.
+# makedhcp renames the configuration it replaces to <file>.xcatbak.
+{
+    my $dir  = tempdir( CLEANUP => 1 );
+    my $conf = "$dir/kea-dhcp4.conf";
+    open( my $fh, '>', "$conf.xcatbak" ) or die "$conf.xcatbak: $!";
+    close($fh);
+
+    is( xCAT::DHCP::Backend->default_backend( available => { isc => 1, kea => 1 }, kea_config => $conf ),
+        'kea', 'auto keeps Kea when makedhcp already configured it and both servers are installed' );
+    is( xCAT::DHCP::Backend->default_backend( available => { isc => 1, kea => 0 }, kea_config => $conf ),
+        'isc', 'auto selects ISC when the Kea that makedhcp configured is no longer installed' );
+    is( xCAT::DHCP::Backend->default_backend( available => { isc => 1, kea => 1 }, kea_config => "$dir/other.conf" ),
+        'isc', 'auto selects ISC when makedhcp never wrote the Kea configuration' );
 }
 
 like(
@@ -96,6 +117,7 @@ like(
         requested       => 'auto',
         check_available => 1,
         available       => { isc => 1, kea => 1 },
+        kea_config      => $no_kea_config,
     );
     isa_ok( $backend, 'xCAT::DHCP::Backend::ISC', 'new_backend for auto with both installed' );
 }

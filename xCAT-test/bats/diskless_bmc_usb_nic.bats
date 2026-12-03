@@ -41,3 +41,18 @@ setup()
     [ "$status" -ne 0 ]
     [ ! -e "${BATS_TEST_TMPDIR}/missing" ]
 }
+
+# genimage runs the compute postinstall with the image root as $1. The postinstall finds the
+# helper under $XCATROOT, so the source tree stands in for /opt/xcat.
+@test "the EL and openEuler compute postinstalls write the file into the image" {
+    local root
+    root="$(repo_root)"
+    for script in rh/compute.rhels8.x86_64.postinstall rh/compute.rhels9.x86_64.postinstall \
+        rh/compute.rhels10.x86_64.postinstall openeuler/compute.openeuler.postinstall; do
+        rm -rf "$ROOTIMG" && mkdir -p "$ROOTIMG/etc"
+        run env XCATROOT="$root/xCAT-server" bash "$root/xCAT-server/share/xcat/netboot/$script" \
+            "$ROOTIMG" 9 x86_64 compute "${BATS_TEST_TMPDIR}/workdir"
+        [ "$status" -eq 0 ] || { echo "$script: exit $status: $output" >&2; return 1; }
+        grep -qx 'managed=0' "$CONF" || { echo "$script: no NetworkManager file" >&2; return 1; }
+    done
+}

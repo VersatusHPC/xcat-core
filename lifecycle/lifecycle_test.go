@@ -509,3 +509,33 @@ func TestFailedPowerCommandKeepsNodeCordoned(t *testing.T) {
 		t.Fatalf("journal = %+v, %v", j, ok)
 	}
 }
+
+func TestRejoinedNodeRegistersTaintedUntilValidated(t *testing.T) {
+	// The re-registered node object is new, so the cordon from before the reinstall is gone.
+	// The kubelet registers it with a maintenance taint, and only the last step removes it.
+	f := (&fakeExec{}).
+		seq("kubectl get node w1 -o json", nodeJSON("w1", true, "a"), nodeJSON("w1", true, "b"))
+	m := manager(t, f)
+	if err := m.Run(context.Background(), Reprovision, "w1", Options{}); err != nil {
+		t.Fatal(err)
+	}
+	f.inOrder(t,
+		`scale.yml --limit w1 -e {"kubelet_custom_flags":["--register-with-taints=xcat-k8s/maintenance=true:NoSchedule"]}`,
+		"kubectl get node w1 -o json",
+		"kubectl uncordon w1",
+		"kubectl taint nodes w1 xcat-k8s/maintenance:NoSchedule-",
+	)
+}
+
+func TestUntaintToleratesAMissingMaintenanceTaint(t *testing.T) {
+	f := (&fakeExec{}).
+		seq("kubectl get node w1", nodeJSON("w1", true, "a"), nodeJSON("w1", true, "b")).
+		on("xcat-k8s/maintenance:NoSchedule-", "", errors.New(`error: taint "xcat-k8s/maintenance:NoSchedule" not found`))
+	m := manager(t, f)
+	if err := m.Run(context.Background(), Reboot, "w1", Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := readJournal(t, m, "w1"); ok {
+		t.Fatal("journal left after reboot")
+	}
+}

@@ -56,6 +56,9 @@ xcat_disable_image_firewalld()
 }
 # END generated netboot policy
 xcat_disable_image_selinux "$installroot"
+#-- Leave the USB NIC of a BMC host interface unmanaged: it never gets a DHCP lease.
+"${XCATROOT:-/opt/xcat}/share/xcat/netboot/imgutils/bmc_usb_nic_unmanaged.sh" "$installroot"
+
 #--for redhat 8 and 8.1
 #-- Need to disable firewalld, otherwise, the remoteshell script will not able to get all the SSH keys
 xcat_disable_image_firewalld "$installroot"

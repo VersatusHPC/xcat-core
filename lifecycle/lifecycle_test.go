@@ -266,6 +266,20 @@ func TestSSHExit255FallsBackToTheNextControlPlane(t *testing.T) {
 	f.inOrder(t, "cp2 kubectl cordon w1", "rpower w1 reset", "cp2 kubectl uncordon w1")
 }
 
+// The guard denies nodeset and rpower on Kubernetes nodes to every identity but xcat-k8s.
+func TestXcatCommandsRunAsTheToolIdentity(t *testing.T) {
+	f := (&fakeExec{}).
+		seq("kubectl get node w1 -o json", nodeJSON("w1", true, "a"), nodeJSON("w1", false, "a"), nodeJSON("w1", true, "b"))
+	x := &fakeExec{}
+	m := manager(t, f)
+	m.XcatExec = x
+	if err := m.Run(context.Background(), Reprovision, "w1", Options{}); err != nil {
+		t.Fatal(err)
+	}
+	f.never(t, "nodeset", "rpower")
+	x.inOrder(t, "nodeset w1 osimage=img9", "rpower w1 boot")
+}
+
 func TestRebootWaitsForANewBootID(t *testing.T) {
 	// The node still reports Ready on the old boot right after the reset.
 	f := (&fakeExec{}).seq("kubectl get node w1",

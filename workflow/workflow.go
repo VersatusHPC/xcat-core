@@ -54,6 +54,7 @@ func (l LocalExec) Run(ctx context.Context, dir, name string, args ...string) ([
 // Driver runs the workflow steps through Exec.
 type Driver struct {
 	Exec         Exec
+	XcatExec     Exec // runs nodeset and rpower as the xcat-k8s identity; nil uses Exec
 	Sleep        func(time.Duration)
 	Interval     time.Duration
 	KubesprayDir string

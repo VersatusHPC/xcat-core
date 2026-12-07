@@ -96,6 +96,7 @@ type Options struct {
 // Manager runs lifecycle operations from the management node.
 type Manager struct {
 	Exec           workflow.Exec
+	XcatExec       workflow.Exec // runs nodeset and rpower as the xcat-k8s identity; nil uses Exec
 	AnsibleExec    workflow.Exec // runs ansible-playbook; nil uses Exec
 	Nodes          xcat.Client
 	CPGroup        string

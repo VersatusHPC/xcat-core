@@ -1,4 +1,4 @@
-# Phase 1 smoke workload: a Deployment spread over the workers and a Job that must complete.
+# Smoke workload: a Deployment spread over the workers, its PodDisruptionBudget, and a Job that must complete.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -28,6 +28,17 @@ spec:
           image: registry.k8s.io/e2e-test-images/agnhost:2.53
           args: ["netexec", "--http-port=8080"]
           ports: [{containerPort: 8080}]
+---
+# Phase 2: a drain may evict one web replica only while the other is available.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: web
+  namespace: xcat-k8s-smoke
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app: web}
 ---
 apiVersion: v1
 kind: Service

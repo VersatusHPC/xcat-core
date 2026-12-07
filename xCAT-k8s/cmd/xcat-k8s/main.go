@@ -6,6 +6,19 @@
 //	xcat-k8s deploy    [flags]   run a Kubespray playbook (default cluster.yml)
 //	xcat-k8s validate  [flags]   check that every node is Ready
 //	xcat-k8s run       [flags]   [provision,] wait, inventory, deploy, validate
+//
+// Kubernetes-aware node lifecycle (one worker node per call):
+//
+//	xcat-k8s reprovision [flags] NODE   cordon, drain, delete, nodeset+rpower boot, rejoin, uncordon
+//	xcat-k8s reboot      [flags] NODE   cordon, drain, rpower reset, wait Ready, uncordon
+//	xcat-k8s poweroff    [flags] NODE   cordon, drain, rpower off (node stays parked)
+//	xcat-k8s poweron     [flags] NODE   rpower on, wait Ready, uncordon
+//	xcat-k8s add         [flags] NODE   nodeset+rpower boot, join with Kubespray scale.yml, uncordon
+//	xcat-k8s remove      [flags] NODE   cordon, drain, delete, kubeadm reset, rpower off
+//	xcat-k8s fence       [flags] NODE   failed node: cordon, rpower off, out-of-service taint
+//	xcat-k8s resume      [flags] NODE   continue an interrupted operation
+//	xcat-k8s abort       [flags] NODE   drop an interrupted operation before its destructive step
+//	xcat-k8s ops         [flags]        list recorded operations
 package main
 
 import (
@@ -13,10 +26,13 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/VersatusHPC/xcat-k8s/inventory"
+	"github.com/VersatusHPC/xcat-k8s/lifecycle"
 	"github.com/VersatusHPC/xcat-k8s/workflow"
 	"github.com/VersatusHPC/xcat-k8s/xcat"
 )
@@ -32,6 +48,11 @@ type opts struct {
 	interval    time.Duration
 	doProvision bool
 	skipDeploy  bool
+	force       bool
+	drain       time.Duration
+	stateDir    string
+	maxActive   int
+	node        string
 }
 
 func main() {
@@ -54,11 +75,31 @@ func main() {
 	fs.DurationVar(&o.interval, "interval", 30*time.Second, "time between reachability rounds")
 	fs.BoolVar(&o.doProvision, "provision", false, "run: provision the nodes first")
 	fs.BoolVar(&o.skipDeploy, "skip-deploy", false, "run: stop after writing the inventory")
-	fs.Parse(os.Args[2:])
+	fs.BoolVar(&o.force, "force", false, "lifecycle: emergency override; continue when Kubernetes cannot confirm the node is ready")
+	fs.DurationVar(&o.drain, "drain-timeout", 5*time.Minute, "lifecycle: kubectl drain timeout")
+	fs.StringVar(&o.stateDir, "state-dir", "/var/lib/xcat-k8s", "lifecycle: journal and lock directory")
+	fs.IntVar(&o.maxActive, "max-active", 1, "lifecycle: nodes in maintenance at one time")
+	// Accept flags before and after the node name.
+	args := os.Args[2:]
+	for {
+		fs.Parse(args)
+		if fs.NArg() == 0 {
+			break
+		}
+		if o.node == "" {
+			o.node = fs.Arg(0)
+		} else {
+			fmt.Fprintf(os.Stderr, "xcat-k8s %s: unexpected argument %q\n", cmd, fs.Arg(0))
+			os.Exit(2)
+		}
+		args = fs.Args()[1:]
+	}
 	if abs, err := filepath.Abs(o.out); err == nil {
 		o.out = abs
 	}
-	if err := dispatch(context.Background(), cmd, o); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := dispatch(ctx, cmd, o); err != nil {
 		fmt.Fprintf(os.Stderr, "xcat-k8s %s: %v\n", cmd, err)
 		os.Exit(1)
 	}
@@ -66,6 +107,8 @@ func main() {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: xcat-k8s {inventory|provision|wait|deploy|validate|run} [flags]")
+	fmt.Fprintln(os.Stderr, "       xcat-k8s {reprovision|reboot|poweroff|poweron|add|remove|fence|resume|abort} [flags] NODE")
+	fmt.Fprintln(os.Stderr, "       xcat-k8s ops [flags]")
 	os.Exit(2)
 }
 
@@ -120,7 +163,56 @@ func dispatch(ctx context.Context, cmd string, o opts) error {
 		fmt.Printf("cluster healthy: %d nodes Ready (asked %s)\n", len(names), cp)
 		return nil
 	}
+	m := &lifecycle.Manager{
+		Exec: workflow.LocalExec{}, AnsibleExec: workflow.LocalExec{Stream: true}, Nodes: client,
+		CPGroup: o.cfg.ControlPlaneGroup, WorkerGroup: o.cfg.WorkerGroup, StateDir: o.stateDir,
+		KubesprayDir: o.kubespray, Ansible: o.ansible, Inventory: o.out,
+		WriteInventory: func(context.Context) error { return writeInv() },
+		DrainTimeout:   o.drain, Tries: o.tries, Interval: o.interval, MaxActive: o.maxActive,
+		PID: os.Getpid(), Log: os.Stdout,
+	}
+	needNode := func() error {
+		if o.node == "" {
+			return fmt.Errorf("give the node name")
+		}
+		return nil
+	}
 	switch cmd {
+	case "reprovision", "reboot", "poweroff", "poweron", "add", "remove", "fence":
+		if err := needNode(); err != nil {
+			return err
+		}
+		return m.Run(ctx, lifecycle.Kind(cmd), o.node, lifecycle.Options{Force: o.force})
+	case "resume":
+		if err := needNode(); err != nil {
+			return err
+		}
+		return m.Resume(ctx, o.node)
+	case "abort":
+		if err := needNode(); err != nil {
+			return err
+		}
+		return m.Abort(ctx, o.node)
+	case "ops":
+		js, err := m.List()
+		if err != nil {
+			return err
+		}
+		for _, j := range js {
+			state := "running"
+			switch {
+			case j.Parked:
+				state = "parked"
+			case !lifecycle.ProcessAlive(j.PID):
+				state = "interrupted"
+			}
+			next := "done"
+			if j.Next < len(j.Steps) {
+				next = j.Steps[j.Next]
+			}
+			fmt.Printf("%s\t%s\t%s\tnext=%s\tpid=%d\tstarted=%s\n", j.Node, j.Kind, state, next, j.PID, j.Started.Format(time.RFC3339))
+		}
+		return nil
 	case "inventory":
 		return writeInv()
 	case "provision":

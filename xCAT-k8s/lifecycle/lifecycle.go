@@ -1,0 +1,651 @@
+// Package lifecycle wraps destructive xCAT node operations in Kubernetes maintenance:
+// it cordons and drains a node before nodeset or rpower, and rejoins and uncordons it after.
+// A journal per node records each finished step, so an interrupted operation resumes, and
+// it is also the lock that keeps two operations off one node.
+package lifecycle
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/VersatusHPC/xcat-k8s/health"
+	"github.com/VersatusHPC/xcat-k8s/workflow"
+	"github.com/VersatusHPC/xcat-k8s/xcat"
+)
+
+// Kind is one xCAT operation that changes a node's state.
+type Kind string
+
+// The operations from the Phase 2 table in xcat-internal #462.
+const (
+	Reboot      Kind = "reboot"
+	Reprovision Kind = "reprovision"
+	PowerOff    Kind = "poweroff"
+	PowerOn     Kind = "poweron"
+	Add         Kind = "add"
+	Remove      Kind = "remove"
+	Fence       Kind = "fence"
+)
+
+// Errors that the caller can test with errors.Is.
+var (
+	ErrUnsafe      = errors.New("Kubernetes cannot confirm the node is ready for maintenance")
+	ErrBusy        = errors.New("another operation is running on this node")
+	ErrInterrupted = errors.New("an earlier operation on this node was interrupted")
+	ErrConflict    = errors.New("another node is in maintenance")
+)
+
+// The step names of each operation. "park" ends an operation that leaves the node out of
+// service; poweron or reprovision continues it.
+var plans = map[Kind][]string{
+	Reboot:      {"check", "cordon", "drain", "reset", "wait-ready", "uncordon"},
+	Reprovision: {"check", "cordon", "drain", "delete", "nodeset", "boot", "wait-ssh", "join", "wait-ready", "uncordon"},
+	PowerOff:    {"check", "cordon", "drain", "off", "park"},
+	PowerOn:     {"on", "wait-ready", "untaint", "uncordon"},
+	Add:         {"check-new", "nodeset", "boot", "wait-ssh", "join", "wait-ready", "uncordon"},
+	Remove:      {"check", "cordon", "drain", "delete", "kubeadm-reset", "off"},
+	Fence:       {"record", "cordon", "off", "taint", "park"},
+}
+
+// A parked node is already drained or fenced. Its pods may be stuck on a dead kubelet,
+// so a drain would only time out.
+var parkedReprovision = []string{"delete", "nodeset", "boot", "wait-ssh", "join", "wait-ready", "uncordon"}
+
+// After one of these steps the node no longer runs its workload, so a failure cannot roll back.
+var destructive = map[string]bool{"delete": true, "nodeset": true, "boot": true, "reset": true, "off": true, "on": true}
+
+const (
+	outOfService = "node.kubernetes.io/out-of-service"
+	maintenance  = "xcat-k8s/maintenance"
+)
+
+// registerTainted makes the kubelet create the node object with the maintenance taint.
+// A rejoined node object is new and carries no cordon, so without the taint the scheduler
+// uses the node before wait-ready has run. The flag replaces any kubelet_custom_flags of the
+// inventory for this one host.
+var registerTainted = `{"kubelet_custom_flags":["--register-with-taints=` + maintenance + `=true:NoSchedule"]}`
+
+// Journal is the state of one operation on one node, kept in <StateDir>/ops/<node>.json.
+type Journal struct {
+	Kind    Kind      `json:"kind"`
+	Node    string    `json:"node"`
+	Steps   []string  `json:"steps"`
+	Next    int       `json:"next"`
+	PID     int       `json:"pid"`
+	Force   bool      `json:"force"`
+	BootID  string    `json:"boot_id,omitempty"`
+	Parked  bool      `json:"parked"`
+	Started time.Time `json:"started"`
+}
+
+// Options change how one operation runs.
+type Options struct {
+	Force bool // continue past a Kubernetes check that fails (emergency override)
+}
+
+// Manager runs lifecycle operations from the management node.
+type Manager struct {
+	Exec           workflow.Exec
+	AnsibleExec    workflow.Exec // runs ansible-playbook; nil uses Exec
+	Nodes          xcat.Client
+	CPGroup        string
+	WorkerGroup    string
+	StateDir       string
+	KubesprayDir   string
+	Ansible        string
+	Inventory      string
+	WriteInventory func(ctx context.Context) error
+	DrainTimeout   time.Duration
+	Tries          int
+	Interval       time.Duration
+	Sleep          func(time.Duration)
+	MaxActive      int
+	PID            int
+	Alive          func(pid int) bool
+	Log            io.Writer
+
+	cps    []string
+	target xcat.Node
+}
+
+// Run starts operation kind on node.
+func (m *Manager) Run(ctx context.Context, kind Kind, node string, o Options) error {
+	if _, ok := plans[kind]; !ok {
+		return fmt.Errorf("unknown operation %q", kind)
+	}
+	if err := m.load(ctx, node); err != nil {
+		return err
+	}
+	j, err := m.admit(kind, node, o.Force)
+	if err != nil {
+		return err
+	}
+	return m.execute(ctx, j)
+}
+
+// Resume continues an interrupted operation on node from its first unfinished step.
+func (m *Manager) Resume(ctx context.Context, node string) error {
+	if err := m.load(ctx, node); err != nil {
+		return err
+	}
+	unlock, err := m.lock()
+	if err != nil {
+		return err
+	}
+	j, err := m.readJournal(node)
+	if err == nil {
+		switch {
+		case j.Parked:
+			err = fmt.Errorf("%s is parked by %s; run poweron or reprovision", node, j.Kind)
+		case m.alive(j.PID):
+			err = fmt.Errorf("%w: %s by pid %d", ErrBusy, j.Kind, j.PID)
+		default:
+			j.PID = m.PID
+			err = m.save(j)
+		}
+	}
+	unlock()
+	if err != nil {
+		return err
+	}
+	m.logf("%s: resume %s at step %s", node, j.Kind, j.Steps[j.Next])
+	return m.execute(ctx, j)
+}
+
+// Abort drops an interrupted operation that has not reached a destructive step, and uncordons the node.
+func (m *Manager) Abort(ctx context.Context, node string) error {
+	if err := m.load(ctx, node); err != nil {
+		return err
+	}
+	j, err := m.readJournal(node)
+	if err != nil {
+		return err
+	}
+	if m.alive(j.PID) && !j.Parked {
+		return fmt.Errorf("%w: %s by pid %d", ErrBusy, j.Kind, j.PID)
+	}
+	if s := passedDestructive(j); s != "" {
+		return fmt.Errorf("%s %s already ran step %s; run xcat-k8s resume %s (or poweron for a parked node)", j.Kind, node, s, node)
+	}
+	if i := index(j.Steps, "cordon"); i >= 0 && i < j.Next {
+		if _, err := m.kubectl(ctx, "uncordon", node); err != nil {
+			return fmt.Errorf("uncordon %s: %w", node, err)
+		}
+	}
+	m.logf("%s: aborted %s before step %s", node, j.Kind, j.Steps[j.Next])
+	return m.remove(node)
+}
+
+// List returns every journal in the state directory.
+func (m *Manager) List() ([]Journal, error) {
+	files, err := filepath.Glob(filepath.Join(m.opsDir(), "*.json"))
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(files)
+	var js []Journal
+	for _, f := range files {
+		j, err := m.readJournal(strings.TrimSuffix(filepath.Base(f), ".json"))
+		if err != nil {
+			return nil, err
+		}
+		js = append(js, *j)
+	}
+	return js, nil
+}
+
+// load reads the control planes and the target node from xCAT. The target must be a worker.
+func (m *Manager) load(ctx context.Context, node string) error {
+	ns, err := m.Nodes.ListNodes(ctx, m.CPGroup+","+m.WorkerGroup+","+node)
+	if err != nil {
+		return err
+	}
+	m.cps, m.target = nil, xcat.Node{}
+	found := false
+	for _, n := range ns {
+		if n.Name == node {
+			m.target, found = n, true
+		} else if n.InGroup(m.CPGroup) {
+			m.cps = append(m.cps, n.Name)
+		}
+	}
+	switch {
+	case !found:
+		return fmt.Errorf("%s is not an xCAT node", node)
+	case m.target.InGroup(m.CPGroup):
+		return fmt.Errorf("%s is a control-plane node (group %s); only workers are in scope", node, m.CPGroup)
+	case !m.target.InGroup(m.WorkerGroup):
+		return fmt.Errorf("%s is not in xCAT group %s; add it with: chdef %s -p groups=%s", node, m.WorkerGroup, node, m.WorkerGroup)
+	case len(m.cps) == 0:
+		return fmt.Errorf("no control-plane node in xCAT group %s", m.CPGroup)
+	}
+	return nil
+}
+
+// admit creates the journal for a new operation, or takes over a parked one, under the
+// admission lock. It refuses a node with a live or interrupted operation, and any node
+// while MaxActive other nodes are in maintenance.
+func (m *Manager) admit(kind Kind, node string, force bool) (*Journal, error) {
+	unlock, err := m.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	all, err := m.List()
+	if err != nil {
+		return nil, err
+	}
+	var busy []string
+	for _, o := range all {
+		if o.Node == node {
+			if o.Parked && (kind == PowerOn || kind == Reprovision) {
+				steps := plans[kind]
+				if kind == Reprovision {
+					steps = parkedReprovision
+				}
+				j := &Journal{Kind: kind, Node: node, Steps: steps, PID: m.PID, Force: force,
+					BootID: o.BootID, Started: time.Now().UTC()}
+				m.logf("%s: %s takes over from the parked %s", node, kind, o.Kind)
+				return j, m.save(j)
+			}
+			switch {
+			case o.Parked:
+				return nil, fmt.Errorf("%w: %s is parked by %s; run poweron or reprovision", ErrBusy, node, o.Kind)
+			case m.alive(o.PID):
+				return nil, fmt.Errorf("%w: %s by pid %d at step %s", ErrBusy, o.Kind, o.PID, o.Steps[o.Next])
+			default:
+				return nil, fmt.Errorf("%w: %s stopped at step %s; run xcat-k8s resume %s, or abort %s before a destructive step",
+					ErrInterrupted, o.Kind, o.Steps[o.Next], node, node)
+			}
+		}
+		if !o.Parked {
+			busy = append(busy, o.Node+" ("+string(o.Kind)+")")
+		}
+	}
+	max := m.MaxActive
+	if max < 1 {
+		max = 1
+	}
+	if len(busy) >= max {
+		return nil, fmt.Errorf("%w: %s; at most %d at a time", ErrConflict, strings.Join(busy, ", "), max)
+	}
+	j := &Journal{Kind: kind, Node: node, Steps: plans[kind], PID: m.PID, Force: force, Started: time.Now().UTC()}
+	return j, m.save(j)
+}
+
+// execute runs the remaining steps of j. A failure before any destructive step rolls back:
+// the node is uncordoned and the journal removed. A later failure, or a cancel, keeps the
+// journal so that resume continues from the failed step.
+func (m *Manager) execute(ctx context.Context, j *Journal) error {
+	m.logf("%s: %s %s", j.Node, j.Kind, strings.Join(j.Steps[j.Next:], ","))
+	for j.Next < len(j.Steps) {
+		step := j.Steps[j.Next]
+		if step == "park" {
+			j.Parked = true
+			j.Next++
+			m.logf("%s: parked (cordoned, out of service); continue with poweron or reprovision", j.Node)
+			return m.save(j)
+		}
+		m.logf("%s: step %s", j.Node, step)
+		err := m.step(ctx, j, step)
+		if err != nil {
+			if ctx.Err() == nil && passedDestructive(j) == "" && !destructive[step] {
+				m.rollback(j)
+				return fmt.Errorf("%s %s refused at step %s: %w", j.Kind, j.Node, step, err)
+			}
+			if serr := m.save(j); serr != nil {
+				err = errors.Join(err, serr)
+			}
+			return fmt.Errorf("%s %s stopped at step %s: %w; the node stays cordoned; run xcat-k8s resume %s",
+				j.Kind, j.Node, step, err, j.Node)
+		}
+		j.Next++
+		if err := m.save(j); err != nil {
+			return err
+		}
+	}
+	m.logf("%s: %s done", j.Node, j.Kind)
+	return m.remove(j.Node)
+}
+
+func (m *Manager) rollback(j *Journal) {
+	if i := index(j.Steps, "cordon"); i >= 0 && i < j.Next {
+		if _, err := m.kubectl(context.Background(), "uncordon", j.Node); err != nil {
+			m.logf("%s: rollback: uncordon failed: %v", j.Node, err)
+		}
+	}
+	if err := m.remove(j.Node); err != nil {
+		m.logf("%s: rollback: %v", j.Node, err)
+	}
+	m.logf("%s: rolled back; nothing destructive ran", j.Node)
+}
+
+func (m *Manager) step(ctx context.Context, j *Journal, step string) error {
+	n := j.Node
+	switch step {
+	case "check":
+		st, err := m.getNode(ctx, n)
+		if err == nil && !st.Ready {
+			err = fmt.Errorf("%s is not Ready, so a drain cannot finish; use fence for a failed node", n)
+		}
+		if err != nil {
+			if j.Force {
+				m.logf("%s: override: %v", n, err)
+				return nil
+			}
+			return fmt.Errorf("%w: %v", ErrUnsafe, err)
+		}
+		j.BootID = st.BootID
+	case "check-new":
+		st, err := m.getNode(ctx, n)
+		switch {
+		case err == nil:
+			return fmt.Errorf("%s is already a Kubernetes node (Ready=%v); use reprovision", n, st.Ready)
+		case strings.Contains(err.Error(), "NotFound"):
+		case j.Force:
+			m.logf("%s: override: %v", n, err)
+		default:
+			return fmt.Errorf("%w: %v", ErrUnsafe, err)
+		}
+	case "record":
+		if st, err := m.getNode(ctx, n); err == nil {
+			j.BootID = st.BootID
+		}
+	case "cordon":
+		_, err := m.kubectl(ctx, step, n)
+		return err
+	case "uncordon":
+		if _, err := m.kubectl(ctx, "uncordon", n); err != nil {
+			return err
+		}
+		_, err := m.kubectl(ctx, "taint", "nodes", n, maintenance+":NoSchedule-")
+		if err != nil && !strings.Contains(err.Error(), "not found") {
+			return err
+		}
+	case "drain":
+		_, err := m.kubectl(ctx, "drain", n, "--ignore-daemonsets", "--delete-emptydir-data",
+			fmt.Sprintf("--timeout=%ds", int(m.DrainTimeout.Seconds())))
+		if err != nil {
+			if j.Force {
+				m.logf("%s: override: drain failed: %v", n, err)
+				return nil
+			}
+			return fmt.Errorf("%w: drain: %v", ErrUnsafe, err)
+		}
+	case "delete":
+		_, err := m.kubectl(ctx, "delete", "node", n, "--ignore-not-found")
+		return err
+	case "taint":
+		_, err := m.kubectl(ctx, "taint", "nodes", n, outOfService+"=nodeshutdown:NoExecute", "--overwrite")
+		return err
+	case "untaint":
+		_, err := m.kubectl(ctx, "taint", "nodes", n, outOfService+":NoExecute-")
+		if err != nil && !strings.Contains(err.Error(), "not found") {
+			return err
+		}
+	case "nodeset":
+		if m.target.OSImage == "" {
+			return fmt.Errorf("%s has no provmethod (osimage)", n)
+		}
+		_, err := m.Exec.Run(ctx, "", "nodeset", n, "osimage="+m.target.OSImage)
+		return err
+	case "boot", "reset", "off", "on":
+		_, err := m.Exec.Run(ctx, "", "rpower", n, step)
+		return err
+	case "kubeadm-reset":
+		// The node may already be broken; this step only cleans up what it can.
+		if _, err := m.Exec.Run(ctx, "", "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", n, "kubeadm", "reset", "-f"); err != nil {
+			m.logf("%s: kubeadm reset failed, continuing: %v", n, err)
+		}
+	case "wait-ssh":
+		d := &workflow.Driver{Exec: m.Exec, Interval: m.Interval, Sleep: func(time.Duration) { m.sleep(ctx) }}
+		return d.WaitReachable(ctx, []string{n}, m.Tries)
+	case "join":
+		return m.join(ctx, n)
+	case "wait-ready":
+		return m.waitReady(ctx, j)
+	default:
+		return fmt.Errorf("unknown step %q", step)
+	}
+	return nil
+}
+
+// join adds the node to the cluster with Kubespray. scale.yml with --limit needs the facts
+// of every host, so facts.yml runs first without a limit.
+func (m *Manager) join(ctx context.Context, n string) error {
+	if m.WriteInventory != nil {
+		if err := m.WriteInventory(ctx); err != nil {
+			return err
+		}
+	}
+	ex := m.AnsibleExec
+	if ex == nil {
+		ex = m.Exec
+	}
+	if _, err := ex.Run(ctx, m.KubesprayDir, m.Ansible, "-i", m.Inventory, "-b", "playbooks/facts.yml"); err != nil {
+		return fmt.Errorf("kubespray facts: %w", err)
+	}
+	if _, err := ex.Run(ctx, m.KubesprayDir, m.Ansible, "-i", m.Inventory, "-b", "scale.yml", "--limit", n, "-e", registerTainted); err != nil {
+		return fmt.Errorf("kubespray scale: %w", err)
+	}
+	return nil
+}
+
+// waitReady polls until the node is Ready on a boot other than the one recorded before the
+// operation. Right after a reset the node still reports Ready on the old boot.
+func (m *Manager) waitReady(ctx context.Context, j *Journal) error {
+	tries := m.Tries
+	if tries < 1 {
+		tries = 1
+	}
+	var last string
+	for i := 1; ; i++ {
+		st, err := m.getNode(ctx, j.Node)
+		switch {
+		case err != nil:
+			last = err.Error()
+		case st.Ready && (j.BootID == "" || st.BootID != j.BootID):
+			m.logf("%s: Ready on boot %s", j.Node, st.BootID)
+			return nil
+		default:
+			last = fmt.Sprintf("Ready=%v boot=%s", st.Ready, st.BootID)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if i >= tries {
+			return fmt.Errorf("%s not Ready on a new boot after %d polls (last: %s)", j.Node, tries, last)
+		}
+		m.sleep(ctx)
+	}
+}
+
+func (m *Manager) getNode(ctx context.Context, n string) (health.NodeState, error) {
+	out, err := m.kubectl(ctx, "get", "node", n, "-o", "json")
+	if err != nil {
+		return health.NodeState{}, err
+	}
+	return health.Node(out)
+}
+
+// kubectl runs kubectl on a control-plane node. It tries the next control plane only when
+// the API cannot be reached, never after kubectl itself has answered.
+func (m *Manager) kubectl(ctx context.Context, args ...string) ([]byte, error) {
+	var lastErr error
+	for i, cp := range m.cps {
+		argv := []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=10", cp, "kubectl"}
+		for _, a := range args {
+			argv = append(argv, shellQuote(a))
+		}
+		out, err := m.Exec.Run(ctx, "", "ssh", argv...)
+		if err == nil || !unreachable(err) || ctx.Err() != nil {
+			if i > 0 {
+				// Keep the control plane that answered first for the next calls.
+				m.cps[0], m.cps[i] = m.cps[i], m.cps[0]
+			}
+			return out, err
+		}
+		lastErr = err
+	}
+	return nil, lastErr
+}
+
+func unreachable(err error) bool {
+	s := err.Error()
+	for _, p := range []string{"ssh: ", "exit status 255", "connection to the server", "connection refused", "Unable to connect", "No route to host"} {
+		if strings.Contains(s, p) {
+			return true
+		}
+	}
+	return false
+}
+
+var safeArg = regexp.MustCompile(`^[A-Za-z0-9_./:=,@%+-]+$`)
+
+func shellQuote(s string) string {
+	if safeArg.MatchString(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func passedDestructive(j *Journal) string {
+	for _, s := range j.Steps[:j.Next] {
+		if destructive[s] {
+			return s
+		}
+	}
+	return ""
+}
+
+func index(l []string, s string) int {
+	for i, x := range l {
+		if x == s {
+			return i
+		}
+	}
+	return -1
+}
+
+// sleep waits one poll interval, or less when ctx ends.
+func (m *Manager) sleep(ctx context.Context) {
+	if m.Sleep != nil {
+		m.Sleep(m.Interval)
+		return
+	}
+	t := time.NewTimer(m.Interval)
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-ctx.Done():
+	}
+}
+
+func (m *Manager) alive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	if m.Alive != nil {
+		return m.Alive(pid)
+	}
+	return ProcessAlive(pid)
+}
+
+// ProcessAlive reports whether pid is a running xcat-k8s process. A recycled pid that runs
+// another program does not count.
+func ProcessAlive(pid int) bool {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
+	return err == nil && strings.Contains(string(b), "xcat-k8s")
+}
+
+func (m *Manager) logf(format string, a ...any) {
+	if m.Log != nil {
+		fmt.Fprintf(m.Log, time.Now().UTC().Format("15:04:05Z ")+format+"\n", a...)
+	}
+}
+
+func (m *Manager) opsDir() string { return filepath.Join(m.StateDir, "ops") }
+
+func (m *Manager) path(node string) string { return filepath.Join(m.opsDir(), node+".json") }
+
+func (m *Manager) readJournal(node string) (*Journal, error) {
+	b, err := os.ReadFile(m.path(node))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("no operation recorded for %s", node)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var j Journal
+	if err := json.Unmarshal(b, &j); err != nil {
+		return nil, fmt.Errorf("%s: %w", m.path(node), err)
+	}
+	if j.Next > len(j.Steps) {
+		return nil, fmt.Errorf("%s: step %d of %d", m.path(node), j.Next, len(j.Steps))
+	}
+	return &j, nil
+}
+
+// save replaces the journal with rename, so a crash leaves the old or the new copy.
+func (m *Manager) save(j *Journal) error {
+	if err := os.MkdirAll(m.opsDir(), 0o755); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(j, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := m.path(j.Node) + ".tmp"
+	if err := os.WriteFile(tmp, append(b, '\n'), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, m.path(j.Node))
+}
+
+func (m *Manager) remove(node string) error {
+	err := os.Remove(m.path(node))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// lock takes the admission lock with mkdir, which is atomic on every filesystem. A lock
+// whose owner is gone is removed.
+func (m *Manager) lock() (func(), error) {
+	if err := os.MkdirAll(m.StateDir, 0o755); err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(m.StateDir, "admit.lock.d")
+	owner := filepath.Join(dir, "pid")
+	for i := 0; ; i++ {
+		err := os.Mkdir(dir, 0o755)
+		if err == nil {
+			os.WriteFile(owner, []byte(strconv.Itoa(m.PID)), 0o644)
+			return func() { os.RemoveAll(dir) }, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+		if b, rerr := os.ReadFile(owner); rerr == nil {
+			if pid, _ := strconv.Atoi(strings.TrimSpace(string(b))); !m.alive(pid) {
+				os.RemoveAll(dir)
+				continue
+			}
+		}
+		if i >= 100 {
+			return nil, fmt.Errorf("admission lock %s is held", dir)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}

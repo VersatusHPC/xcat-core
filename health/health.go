@@ -60,3 +60,16 @@ func Check(expected []string, data []byte) error {
 	}
 	return errors.Join(errs...)
 }
+
+// NodeState is the part of one Kubernetes node object that the lifecycle steps read.
+type NodeState struct {
+	Name          string
+	Ready         bool
+	BootID        string
+	Unschedulable bool
+}
+
+// Node parses `kubectl get node <name> -o json`.
+func Node(data []byte) (NodeState, error) {
+	return NodeState{}, errors.New("not implemented")
+}

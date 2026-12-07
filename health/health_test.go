@@ -47,3 +47,22 @@ func TestReadinessBadJSON(t *testing.T) {
 		t.Fatal("no error on bad JSON")
 	}
 }
+
+func TestNodeReadsReadyBootIDAndCordon(t *testing.T) {
+	data := `{"metadata":{"name":"w1"},"spec":{"unschedulable":true},
+	 "status":{"nodeInfo":{"bootID":"b-123"},"conditions":[{"type":"Ready","status":"True"}]}}`
+	s, err := Node([]byte(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s != (NodeState{Name: "w1", Ready: true, BootID: "b-123", Unschedulable: true}) {
+		t.Fatalf("state = %+v", s)
+	}
+	s, err = Node([]byte(`{"metadata":{"name":"w2"},"status":{"conditions":[{"type":"Ready","status":"Unknown"}]}}`))
+	if err != nil || s.Ready || s.Unschedulable || s.Name != "w2" {
+		t.Fatalf("state = %+v, err = %v", s, err)
+	}
+	if _, err := Node([]byte("not json")); err == nil {
+		t.Fatal("Node accepted bad JSON")
+	}
+}

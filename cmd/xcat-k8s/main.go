@@ -27,6 +27,7 @@ type opts struct {
 	kubespray   string
 	ansible     string
 	playbook    string
+	tags        string
 	tries       int
 	interval    time.Duration
 	doProvision bool
@@ -48,6 +49,7 @@ func main() {
 	fs.StringVar(&o.kubespray, "kubespray-dir", "kubespray", "Kubespray checkout")
 	fs.StringVar(&o.ansible, "ansible-playbook", "ansible-playbook", "ansible-playbook binary")
 	fs.StringVar(&o.playbook, "playbook", "cluster.yml", "Kubespray playbook to run")
+	fs.StringVar(&o.tags, "tags", "", "deploy: run only these Kubespray tags (client,network resumes an interrupted control-plane join)")
 	fs.IntVar(&o.tries, "tries", 60, "reachability rounds before giving up")
 	fs.DurationVar(&o.interval, "interval", 30*time.Second, "time between reachability rounds")
 	fs.BoolVar(&o.doProvision, "provision", false, "run: provision the nodes first")
@@ -70,7 +72,7 @@ func usage() {
 func dispatch(ctx context.Context, cmd string, o opts) error {
 	client := &xcat.LsdefClient{Runner: xcat.ExecRunner{}}
 	d := &workflow.Driver{Exec: workflow.LocalExec{}, Interval: o.interval,
-		KubesprayDir: o.kubespray, Ansible: o.ansible}
+		KubesprayDir: o.kubespray, Ansible: o.ansible, Tags: o.tags}
 	nodes := func() ([]xcat.Node, []string, string, error) {
 		ns, err := client.ListNodes(ctx, o.cfg.ControlPlaneGroup+","+o.cfg.WorkerGroup)
 		if err != nil {

@@ -96,6 +96,17 @@ func TestKubesprayRunsClusterPlaybookInItsDir(t *testing.T) {
 	}
 }
 
+func TestKubesprayPassesTags(t *testing.T) {
+	f := &fakeExec{}
+	d := &Driver{Exec: f, KubesprayDir: "/k", Ansible: "ap", Tags: "client,network"}
+	if err := d.Kubespray(context.Background(), "/inv", "cluster.yml"); err != nil {
+		t.Fatal(err)
+	}
+	if want := "ap -i /inv -b cluster.yml --tags client,network"; len(f.calls) != 1 || f.calls[0].Argv != want {
+		t.Fatalf("calls = %v, want %q", f.calls, want)
+	}
+}
+
 func TestValidateAsksFirstControlPlane(t *testing.T) {
 	f := &fakeExec{out: map[string]string{
 		"ssh -o BatchMode=yes cp1 kubectl get nodes -o json": `{"items":[{"metadata":{"name":"cp1"},"status":{"conditions":[{"type":"Ready","status":"True"}]}},{"metadata":{"name":"w1"},"status":{"conditions":[{"type":"Ready","status":"Unknown"}]}}]}`,

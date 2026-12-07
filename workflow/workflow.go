@@ -58,6 +58,7 @@ type Driver struct {
 	Interval     time.Duration
 	KubesprayDir string
 	Ansible      string
+	Tags         string // limits a Kubespray run to these tags; empty runs every task
 }
 
 // Provision installs each node with its own osimage (the provmethod attribute), then
@@ -126,8 +127,15 @@ func (d *Driver) WaitReachable(ctx context.Context, names []string, tries int) e
 
 // Kubespray runs one Kubespray playbook from the Kubespray checkout, which holds ansible.cfg.
 // A re-run after a failure resumes: the Kubespray roles converge on the declared state.
+// One exception: when a run stops after the first control plane initialises and before the
+// network plugin installs, cluster.yml waits for the other control planes to become Ready,
+// which needs the network plugin. Run with Tags "client,network" first, then the full playbook.
 func (d *Driver) Kubespray(ctx context.Context, inv, playbook string) error {
-	if _, err := d.Exec.Run(ctx, d.KubesprayDir, d.Ansible, "-i", inv, "-b", playbook); err != nil {
+	args := []string{"-i", inv, "-b", playbook}
+	if d.Tags != "" {
+		args = append(args, "--tags", d.Tags)
+	}
+	if _, err := d.Exec.Run(ctx, d.KubesprayDir, d.Ansible, args...); err != nil {
 		return fmt.Errorf("kubespray %s: %w", playbook, err)
 	}
 	return nil

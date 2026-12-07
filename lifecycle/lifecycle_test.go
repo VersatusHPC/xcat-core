@@ -492,3 +492,20 @@ func TestListShowsJournals(t *testing.T) {
 		t.Fatalf("List = %+v, %v", js, err)
 	}
 }
+
+func TestFailedPowerCommandKeepsNodeCordoned(t *testing.T) {
+	// rpower may have reached the node before it failed, so the node is not safe to uncordon.
+	f := (&fakeExec{}).
+		on("kubectl get node w1", nodeJSON("w1", true, "a"), nil).
+		on("rpower w1 reset", "", errors.New("rpower: Error: timeout"))
+	m := manager(t, f)
+	err := m.Run(context.Background(), Reboot, "w1", Options{})
+	if err == nil || !strings.Contains(err.Error(), "resume") {
+		t.Fatalf("err = %v", err)
+	}
+	f.never(t, "kubectl uncordon")
+	j, ok := readJournal(t, m, "w1")
+	if !ok || j.Steps[j.Next] != "reset" {
+		t.Fatalf("journal = %+v, %v", j, ok)
+	}
+}

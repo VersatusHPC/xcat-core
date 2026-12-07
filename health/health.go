@@ -71,5 +71,31 @@ type NodeState struct {
 
 // Node parses `kubectl get node <name> -o json`.
 func Node(data []byte) (NodeState, error) {
-	return NodeState{}, errors.New("not implemented")
+	var n struct {
+		Metadata struct {
+			Name string `json:"name"`
+		} `json:"metadata"`
+		Spec struct {
+			Unschedulable bool `json:"unschedulable"`
+		} `json:"spec"`
+		Status struct {
+			NodeInfo struct {
+				BootID string `json:"bootID"`
+			} `json:"nodeInfo"`
+			Conditions []struct {
+				Type   string `json:"type"`
+				Status string `json:"status"`
+			} `json:"conditions"`
+		} `json:"status"`
+	}
+	if err := json.Unmarshal(data, &n); err != nil {
+		return NodeState{}, fmt.Errorf("parse kubectl get node: %w", err)
+	}
+	s := NodeState{Name: n.Metadata.Name, BootID: n.Status.NodeInfo.BootID, Unschedulable: n.Spec.Unschedulable}
+	for _, c := range n.Status.Conditions {
+		if c.Type == "Ready" {
+			s.Ready = c.Status == "True"
+		}
+	}
+	return s, nil
 }

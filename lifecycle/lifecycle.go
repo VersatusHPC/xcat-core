@@ -500,9 +500,11 @@ func (m *Manager) kubectl(ctx context.Context, args ...string) ([]byte, error) {
 	return nil, lastErr
 }
 
+// unreachable reports whether kubectl did not reach the API. LocalExec prefixes every
+// failure with "ssh: ", so that prefix says nothing; ssh itself exits 255.
 func unreachable(err error) bool {
 	s := err.Error()
-	for _, p := range []string{"ssh: ", "exit status 255", "connection to the server", "connection refused", "Unable to connect", "No route to host"} {
+	for _, p := range []string{"ssh: connect to host", "exit status 255", "connection to the server", "connection refused", "Unable to connect", "No route to host"} {
 		if strings.Contains(s, p) {
 			return true
 		}

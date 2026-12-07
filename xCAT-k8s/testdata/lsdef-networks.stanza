@@ -1,0 +1,16 @@
+# <xCAT data object stanza file>
+
+192_168_141_0-255_255_255_0:
+    objtype=network
+    gateway=192.168.141.1
+    mask=255.255.255.0
+    mgtifname=ens4
+    net=192.168.141.0
+    tftpserver=<xcatmaster>
+
+192_168_201_0-255_255_255_0:
+    objtype=network
+    gateway=192.168.201.1
+    mask=255.255.255.0
+    mgtifname=ens3
+    net=192.168.201.0

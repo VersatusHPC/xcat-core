@@ -1,0 +1,118 @@
+package workflow
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/VersatusHPC/xcat-k8s/xcat"
+)
+
+type call struct {
+	Dir  string
+	Argv string
+}
+
+// fakeExec records commands and answers from a table keyed on the argv.
+type fakeExec struct {
+	calls []call
+	out   map[string]string
+	fail  map[string]error
+}
+
+func (f *fakeExec) Run(_ context.Context, dir, name string, args ...string) ([]byte, error) {
+	argv := strings.Join(append([]string{name}, args...), " ")
+	f.calls = append(f.calls, call{dir, argv})
+	return []byte(f.out[argv]), f.fail[argv]
+}
+
+func nodes() []xcat.Node {
+	mk := func(n, img string) xcat.Node {
+		return xcat.NodeFromObject(xcat.Object{Name: n, Attrs: map[string]string{"provmethod": img, "ip": "192.0.2.1"}})
+	}
+	return []xcat.Node{mk("w1", "imgA"), mk("cp1", "imgA"), mk("w2", "imgB")}
+}
+
+func TestProvisionUsesNodesetAndRpower(t *testing.T) {
+	f := &fakeExec{}
+	if err := (&Driver{Exec: f}).Provision(context.Background(), nodes()); err != nil {
+		t.Fatal(err)
+	}
+	want := []call{
+		{"", "nodeset cp1,w1 osimage=imgA"},
+		{"", "nodeset w2 osimage=imgB"},
+		{"", "rpower cp1,w1,w2 boot"},
+	}
+	if !reflect.DeepEqual(f.calls, want) {
+		t.Fatalf("calls = %v\nwant    %v", f.calls, want)
+	}
+}
+
+func TestProvisionRefusesNodeWithoutImage(t *testing.T) {
+	n := []xcat.Node{xcat.NodeFromObject(xcat.Object{Name: "x", Attrs: map[string]string{}})}
+	err := (&Driver{Exec: &fakeExec{}}).Provision(context.Background(), n)
+	if err == nil || !strings.Contains(err.Error(), "x has no provmethod") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestWaitReachableRetriesUntilAllAnswer(t *testing.T) {
+	f := &fakeExec{fail: map[string]error{}}
+	probe := func(n string) string {
+		return "ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=no " + n + " true"
+	}
+	f.fail[probe("w1")] = errors.New("no route")
+	d := &Driver{Exec: f, Sleep: func(time.Duration) { delete(f.fail, probe("w1")) }}
+	if err := d.WaitReachable(context.Background(), []string{"cp1", "w1"}, 3); err != nil {
+		t.Fatalf("WaitReachable: %v", err)
+	}
+	if got := len(f.calls); got != 3 { // cp1 ok, w1 fails; then only w1 again
+		t.Fatalf("probe count = %d, want 3: %v", got, f.calls)
+	}
+}
+
+func TestWaitReachableGivesUp(t *testing.T) {
+	f := &fakeExec{fail: map[string]error{
+		"ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=no w1 true": errors.New("no route")}}
+	d := &Driver{Exec: f, Sleep: func(time.Duration) {}}
+	err := d.WaitReachable(context.Background(), []string{"w1"}, 2)
+	if err == nil || !strings.Contains(err.Error(), "w1") {
+		t.Fatalf("err = %v, want it to name w1", err)
+	}
+}
+
+func TestKubesprayRunsClusterPlaybookInItsDir(t *testing.T) {
+	f := &fakeExec{}
+	d := &Driver{Exec: f, KubesprayDir: "/k/kubespray", Ansible: "/k/venv/bin/ansible-playbook"}
+	if err := d.Kubespray(context.Background(), "/k/inv/hosts.ini", "cluster.yml"); err != nil {
+		t.Fatal(err)
+	}
+	want := call{"/k/kubespray", "/k/venv/bin/ansible-playbook -i /k/inv/hosts.ini -b cluster.yml"}
+	if len(f.calls) != 1 || f.calls[0] != want {
+		t.Fatalf("calls = %v, want %v", f.calls, want)
+	}
+}
+
+func TestKubesprayPassesTags(t *testing.T) {
+	f := &fakeExec{}
+	d := &Driver{Exec: f, KubesprayDir: "/k", Ansible: "ap", Tags: "client,network"}
+	if err := d.Kubespray(context.Background(), "/inv", "cluster.yml"); err != nil {
+		t.Fatal(err)
+	}
+	if want := "ap -i /inv -b cluster.yml --tags client,network"; len(f.calls) != 1 || f.calls[0].Argv != want {
+		t.Fatalf("calls = %v, want %q", f.calls, want)
+	}
+}
+
+func TestValidateAsksFirstControlPlane(t *testing.T) {
+	f := &fakeExec{out: map[string]string{
+		"ssh -o BatchMode=yes cp1 kubectl get nodes -o json": `{"items":[{"metadata":{"name":"cp1"},"status":{"conditions":[{"type":"Ready","status":"True"}]}},{"metadata":{"name":"w1"},"status":{"conditions":[{"type":"Ready","status":"Unknown"}]}}]}`,
+	}}
+	err := (&Driver{Exec: f}).Validate(context.Background(), "cp1", []string{"cp1", "w1"})
+	if err == nil || !strings.Contains(err.Error(), "w1 is not Ready") {
+		t.Fatalf("err = %v", err)
+	}
+}

@@ -1,0 +1,26 @@
+# <xCAT data object stanza file>
+
+node-w1:
+    objtype=node
+    arch=x86_64
+    groups=k8s-worker,all
+    ip=192.168.141.21
+    mac=52:54:00:aa:bb:01
+    os=alma9.8
+    provmethod=alma9.8-x86_64-install-compute
+    status=booted
+
+node-cp1:
+    objtype=node
+    arch=x86_64
+    groups=k8s-cp,all
+    ip=192.168.141.11
+    os=alma9.8
+    provmethod=alma9.8-x86_64-install-compute
+    postscripts=syslog,remoteshell,syncfiles
+    status=booted
+
+node-other:
+    objtype=node
+    groups=all
+    ip=192.168.141.30

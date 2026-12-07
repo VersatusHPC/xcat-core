@@ -408,7 +408,7 @@ func (m *Manager) step(ctx context.Context, j *Journal, step string) error {
 			m.logf("%s: kubeadm reset failed, continuing: %v", n, err)
 		}
 	case "wait-ssh":
-		d := &workflow.Driver{Exec: m.Exec, Sleep: m.Sleep, Interval: m.Interval}
+		d := &workflow.Driver{Exec: m.Exec, Interval: m.Interval, Sleep: func(time.Duration) { m.sleep(ctx) }}
 		return d.WaitReachable(ctx, []string{n}, m.Tries)
 	case "join":
 		return m.join(ctx, n)
@@ -466,7 +466,7 @@ func (m *Manager) waitReady(ctx context.Context, j *Journal) error {
 		if i >= tries {
 			return fmt.Errorf("%s not Ready on a new boot after %d polls (last: %s)", j.Node, tries, last)
 		}
-		m.sleep()
+		m.sleep(ctx)
 	}
 }
 
@@ -537,12 +537,18 @@ func index(l []string, s string) int {
 	return -1
 }
 
-func (m *Manager) sleep() {
+// sleep waits one poll interval, or less when ctx ends.
+func (m *Manager) sleep(ctx context.Context) {
 	if m.Sleep != nil {
 		m.Sleep(m.Interval)
 		return
 	}
-	time.Sleep(m.Interval)
+	t := time.NewTimer(m.Interval)
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-ctx.Done():
+	}
 }
 
 func (m *Manager) alive(pid int) bool {

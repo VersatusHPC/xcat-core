@@ -156,7 +156,6 @@ func render(cfg Config, hosts []host, cp, workers []string) []byte {
 		add("xcat_osimage", h.node.OSImage)
 		add("xcat_network", fmt.Sprintf("%s/%d", h.net.IPNet().IP, h.net.PrefixLen()))
 		add("xcat_gateway", h.net.Gateway)
-		add("xcat_interface", h.net.Interface)
 		fmt.Fprintf(&b, "%s %s\n", h.node.Name, strings.Join(vars, " "))
 	}
 	section := func(name string, members []string) {

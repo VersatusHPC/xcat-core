@@ -44,7 +44,7 @@ func TestProvisionUsesNodesetAndRpower(t *testing.T) {
 	want := []call{
 		{"", "nodeset cp1,w1 osimage=imgA"},
 		{"", "nodeset w2 osimage=imgB"},
-		{"", "rpower cp1,w1,w2 reset"},
+		{"", "rpower cp1,w1,w2 boot"},
 	}
 	if !reflect.DeepEqual(f.calls, want) {
 		t.Fatalf("calls = %v\nwant    %v", f.calls, want)

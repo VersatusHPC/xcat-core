@@ -61,7 +61,7 @@ type Driver struct {
 }
 
 // Provision installs each node with its own osimage (the provmethod attribute), then
-// resets the nodes so they network-boot into the installer.
+// boots them (on when off, reset when on) so they network-boot into the installer.
 func (d *Driver) Provision(ctx context.Context, nodes []xcat.Node) error {
 	byImage := map[string][]string{}
 	var all []string
@@ -85,7 +85,7 @@ func (d *Driver) Provision(ctx context.Context, nodes []xcat.Node) error {
 		}
 	}
 	sort.Strings(all)
-	if _, err := d.Exec.Run(ctx, "", "rpower", strings.Join(all, ","), "reset"); err != nil {
+	if _, err := d.Exec.Run(ctx, "", "rpower", strings.Join(all, ","), "boot"); err != nil {
 		return fmt.Errorf("rpower: %w", err)
 	}
 	return nil

@@ -1,7 +1,7 @@
 // Command xcat-k8s deploys Kubernetes with Kubespray on nodes that xCAT manages.
 //
 //	xcat-k8s inventory [flags]   write the Kubespray inventory from xCAT
-//	xcat-k8s provision [flags]   nodeset + rpower reset the nodes of both groups
+//	xcat-k8s provision [flags]   nodeset + rpower boot the nodes of both groups
 //	xcat-k8s wait      [flags]   wait until every node answers ssh
 //	xcat-k8s deploy    [flags]   run a Kubespray playbook (default cluster.yml)
 //	xcat-k8s validate  [flags]   check that every node is Ready

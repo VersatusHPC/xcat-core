@@ -232,6 +232,40 @@ func TestKubectlFallsBackToTheNextControlPlane(t *testing.T) {
 	f.inOrder(t, "cp2 kubectl cordon w1", "rpower w1 reset", "cp2 kubectl uncordon w1")
 }
 
+// LocalExec reports a failed ssh as "ssh: exit status N: <stderr>". When kubectl itself
+// answered (exit 1), the next control plane would only repeat the same drain.
+func TestKubectlErrorIsNotRetriedOnTheNextControlPlane(t *testing.T) {
+	f := (&fakeExec{}).
+		on("kubectl get node w1", nodeJSON("w1", true, "a"), nil).
+		on("kubectl drain w1", "", errors.New("ssh: exit status 1: error: unable to drain node \"w1\": global timeout reached: 1m0s"))
+	m := manager(t, f)
+	err := m.Run(context.Background(), Reboot, "w1", Options{})
+	if !errors.Is(err, ErrUnsafe) {
+		t.Fatalf("err = %v", err)
+	}
+	n := 0
+	for _, c := range f.calls {
+		if strings.Contains(c, "kubectl drain w1") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("drain ran %d times, want 1\ncalls:\n%s", n, strings.Join(f.calls, "\n"))
+	}
+}
+
+// ssh exits 255 when it cannot reach the host; that case moves to the next control plane.
+func TestSSHExit255FallsBackToTheNextControlPlane(t *testing.T) {
+	f := (&fakeExec{}).
+		on("cp1 kubectl", "", errors.New("ssh: exit status 255: ssh: connect to host cp1 port 22: Connection timed out")).
+		seq("cp2 kubectl get node w1", nodeJSON("w1", true, "a"), nodeJSON("w1", true, "b"))
+	m := manager(t, f)
+	if err := m.Run(context.Background(), Reboot, "w1", Options{}); err != nil {
+		t.Fatal(err)
+	}
+	f.inOrder(t, "cp2 kubectl cordon w1", "rpower w1 reset", "cp2 kubectl uncordon w1")
+}
+
 func TestRebootWaitsForANewBootID(t *testing.T) {
 	// The node still reports Ready on the old boot right after the reset.
 	f := (&fakeExec{}).seq("kubectl get node w1",

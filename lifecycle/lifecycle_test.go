@@ -539,3 +539,32 @@ func TestUntaintToleratesAMissingMaintenanceTaint(t *testing.T) {
 		t.Fatal("journal left after reboot")
 	}
 }
+
+func TestCancelStopsTheWaitAtOnce(t *testing.T) {
+	// SIGTERM must stop the operation during a poll interval, not after it.
+	ctx, cancel := context.WithCancel(context.Background())
+	f := (&fakeExec{}).
+		on("kubectl get node w1", nodeJSON("w1", true, "a"), nil).
+		on("w1 true", "", errors.New("ssh: connect to host w1: No route to host"))
+	m := manager(t, f)
+	m.Sleep, m.Interval = nil, time.Hour
+	go func() { time.Sleep(200 * time.Millisecond); cancel() }()
+	start := time.Now()
+	err := m.Run(ctx, Reprovision, "w1", Options{})
+	if err == nil || time.Since(start) > 5*time.Second {
+		t.Fatalf("err = %v after %v", err, time.Since(start))
+	}
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	f2 := (&fakeExec{}).seq("kubectl get node w2", nodeJSON("w2", true, "a"))
+	m2 := manager(t, f2)
+	m2.Sleep, m2.Interval = nil, time.Hour
+	go func() { time.Sleep(200 * time.Millisecond); cancel2() }()
+	start = time.Now()
+	err = m2.Run(ctx2, Reboot, "w2", Options{})
+	if j, ok := readJournal(t, m2, "w2"); !ok || j.Steps[j.Next] != "wait-ready" {
+		t.Fatalf("wait-ready: journal = %+v, %v; err = %v", j, ok, err)
+	}
+	if err == nil || time.Since(start) > 5*time.Second {
+		t.Fatalf("wait-ready: err = %v after %v", err, time.Since(start))
+	}
+}

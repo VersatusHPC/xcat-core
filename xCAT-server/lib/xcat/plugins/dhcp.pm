@@ -5462,7 +5462,10 @@ sub kea_onie_url_for_node
 
 sub kea_boot_client_classes
 {
-    return xCAT::DHCP::BootPolicy->kea_client_classes( kea_ipxe_loader_flags() );
+    return xCAT::DHCP::BootPolicy->kea_client_classes(
+        kea_ipxe_loader_flags(),
+        aarch64_efi => -e "$tftpdir/boot/grub2/grub2.aarch64.efi" ? 1 : 0,
+    );
 }
 
 # The DHCPv6 classes for one network. The boot URL carries a server, so it is built per network
@@ -6140,11 +6143,11 @@ sub isc_ddns_zone_statements
     my $forward = $args{ddnsdomain} ? "$args{ddnsdomain}." : $args{domain};
     return () unless $forward;
 
-    # "primary <server>; key <name>;" is one statement in two halves. A zone
-    # written without it names a zone dhcpd cannot reach.
     my @key_line;
-    @key_line = ("       primary $args{server}; key $args{key_name}; \n")
-      if $args{server} && $args{key_name};
+    if ($args{server} && $args{key_name}) {
+        my $primary = xCAT::NetworkUtils->isIpv6addr($args{server}) ? 'primary6' : 'primary';
+        @key_line = ("       $primary $args{server}; key $args{key_name}; \n");
+    }
 
     my @lines;
     push @lines, "    ddns-domainname \"$args{ddnsdomain}\";\n" if $args{ddnsdomain};

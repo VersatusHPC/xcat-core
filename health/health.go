@@ -1,5 +1,62 @@
 // Package health checks Kubernetes node readiness from `kubectl get nodes -o json`.
 package health
 
-func Readiness(data []byte) (map[string]bool, error) { return nil, nil }
-func Check(expected []string, data []byte) error     { return nil }
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+)
+
+type nodeList struct {
+	Items []struct {
+		Metadata struct {
+			Name string `json:"name"`
+		} `json:"metadata"`
+		Status struct {
+			Conditions []struct {
+				Type   string `json:"type"`
+				Status string `json:"status"`
+			} `json:"conditions"`
+		} `json:"status"`
+	} `json:"items"`
+}
+
+// Readiness maps each registered node to whether its Ready condition is True.
+func Readiness(data []byte) (map[string]bool, error) {
+	var l nodeList
+	if err := json.Unmarshal(data, &l); err != nil {
+		return nil, fmt.Errorf("parse kubectl get nodes: %w", err)
+	}
+	r := make(map[string]bool, len(l.Items))
+	for _, it := range l.Items {
+		r[it.Metadata.Name] = false
+		for _, c := range it.Status.Conditions {
+			if c.Type == "Ready" {
+				r[it.Metadata.Name] = c.Status == "True"
+			}
+		}
+	}
+	return r, nil
+}
+
+// Check fails unless every expected node is registered and Ready.
+func Check(expected []string, data []byte) error {
+	r, err := Readiness(data)
+	if err != nil {
+		return err
+	}
+	exp := append([]string(nil), expected...)
+	sort.Strings(exp)
+	var errs []error
+	for _, n := range exp {
+		ready, ok := r[n]
+		switch {
+		case !ok:
+			errs = append(errs, fmt.Errorf("%s is not registered", n))
+		case !ready:
+			errs = append(errs, fmt.Errorf("%s is not Ready", n))
+		}
+	}
+	return errors.Join(errs...)
+}

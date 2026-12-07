@@ -69,8 +69,8 @@ func TestWaitReachableRetriesUntilAllAnswer(t *testing.T) {
 	if err := d.WaitReachable(context.Background(), []string{"cp1", "w1"}, 3); err != nil {
 		t.Fatalf("WaitReachable: %v", err)
 	}
-	if got := len(f.calls); got != 4 { // cp1,w1 fail; then cp1,w1 ok
-		t.Fatalf("probe count = %d, want 4: %v", got, f.calls)
+	if got := len(f.calls); got != 3 { // cp1 ok, w1 fails; then only w1 again
+		t.Fatalf("probe count = %d, want 3: %v", got, f.calls)
 	}
 }
 

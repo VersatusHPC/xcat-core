@@ -1,10 +1,20 @@
 // Package workflow drives the Phase 1 steps: provision, wait, deploy, validate.
+// Every step uses an existing command: nodeset and rpower, ssh, ansible-playbook, kubectl.
 package workflow
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"sort"
+	"strings"
 	"time"
 
+	"github.com/VersatusHPC/xcat-k8s/health"
 	"github.com/VersatusHPC/xcat-k8s/xcat"
 )
 
@@ -13,15 +23,125 @@ type Exec interface {
 	Run(ctx context.Context, dir, name string, args ...string) ([]byte, error)
 }
 
+// LocalExec runs commands on the local host. Stream sends standard output to Out
+// instead of returning it, for long commands such as ansible-playbook.
+type LocalExec struct {
+	Stream bool
+	Out    io.Writer
+}
+
+// Run runs name with args in dir.
+func (l LocalExec) Run(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir = dir
+	var stderr bytes.Buffer
+	if l.Stream {
+		out := l.Out
+		if out == nil {
+			out = os.Stdout
+		}
+		cmd.Stdout, cmd.Stderr = out, out
+		return nil, cmd.Run()
+	}
+	cmd.Stderr = &stderr
+	b, err := cmd.Output()
+	if err != nil {
+		err = fmt.Errorf("%s: %v: %s", name, err, strings.TrimSpace(stderr.String()))
+	}
+	return b, err
+}
+
 // Driver runs the workflow steps through Exec.
 type Driver struct {
 	Exec         Exec
 	Sleep        func(time.Duration)
+	Interval     time.Duration
 	KubesprayDir string
 	Ansible      string
 }
 
-func (d *Driver) Provision(ctx context.Context, nodes []xcat.Node) error             { return nil }
-func (d *Driver) WaitReachable(ctx context.Context, names []string, tries int) error { return nil }
-func (d *Driver) Kubespray(ctx context.Context, inv, playbook string) error          { return nil }
-func (d *Driver) Validate(ctx context.Context, cp string, expected []string) error   { return nil }
+// Provision installs each node with its own osimage (the provmethod attribute), then
+// resets the nodes so they network-boot into the installer.
+func (d *Driver) Provision(ctx context.Context, nodes []xcat.Node) error {
+	byImage := map[string][]string{}
+	var all []string
+	for _, n := range nodes {
+		if n.OSImage == "" {
+			return fmt.Errorf("%s has no provmethod (osimage); cannot provision it", n.Name)
+		}
+		byImage[n.OSImage] = append(byImage[n.OSImage], n.Name)
+		all = append(all, n.Name)
+	}
+	images := make([]string, 0, len(byImage))
+	for img := range byImage {
+		images = append(images, img)
+	}
+	sort.Strings(images)
+	for _, img := range images {
+		names := byImage[img]
+		sort.Strings(names)
+		if _, err := d.Exec.Run(ctx, "", "nodeset", strings.Join(names, ","), "osimage="+img); err != nil {
+			return fmt.Errorf("nodeset: %w", err)
+		}
+	}
+	sort.Strings(all)
+	if _, err := d.Exec.Run(ctx, "", "rpower", strings.Join(all, ","), "reset"); err != nil {
+		return fmt.Errorf("rpower: %w", err)
+	}
+	return nil
+}
+
+// WaitReachable probes each node with ssh until all answer, for at most tries rounds.
+func (d *Driver) WaitReachable(ctx context.Context, names []string, tries int) error {
+	sleep := d.Sleep
+	if sleep == nil {
+		sleep = time.Sleep
+	}
+	interval := d.Interval
+	if interval == 0 {
+		interval = 30 * time.Second
+	}
+	pending := append([]string(nil), names...)
+	for round := 1; ; round++ {
+		var still []string
+		for _, n := range pending {
+			if _, err := d.Exec.Run(ctx, "", "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+				"-o", "StrictHostKeyChecking=no", n, "true"); err != nil {
+				still = append(still, n)
+			}
+		}
+		if len(still) == 0 {
+			return nil
+		}
+		if round >= tries {
+			return fmt.Errorf("not reachable after %d rounds: %s", tries, strings.Join(still, ","))
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		pending = still
+		sleep(interval)
+	}
+}
+
+// Kubespray runs one Kubespray playbook from the Kubespray checkout, which holds ansible.cfg.
+// A re-run after a failure resumes: the Kubespray roles converge on the declared state.
+func (d *Driver) Kubespray(ctx context.Context, inv, playbook string) error {
+	if _, err := d.Exec.Run(ctx, d.KubesprayDir, d.Ansible, "-i", inv, "-b", playbook); err != nil {
+		return fmt.Errorf("kubespray %s: %w", playbook, err)
+	}
+	return nil
+}
+
+// Validate reads the node list on the control-plane node cp and fails unless every expected
+// node is Ready.
+func (d *Driver) Validate(ctx context.Context, cp string, expected []string) error {
+	out, err := d.Exec.Run(ctx, "", "ssh", "-o", "BatchMode=yes", cp, "kubectl", "get", "nodes", "-o", "json")
+	if err != nil {
+		return fmt.Errorf("kubectl on %s: %w", cp, err)
+	}
+	if err := health.Check(expected, out); err != nil {
+		return errors.Join(errors.New("cluster not healthy"), err)
+	}
+	return nil
+}

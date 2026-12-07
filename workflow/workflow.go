@@ -10,8 +10,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/user"
 	"sort"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/VersatusHPC/xcat-k8s/health"
@@ -28,12 +31,20 @@ type Exec interface {
 type LocalExec struct {
 	Stream bool
 	Out    io.Writer
+	User   string // run as this local user; xcatclient takes its certificate from that user's home
 }
 
 // Run runs name with args in dir.
 func (l LocalExec) Run(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
+	if l.User != "" {
+		cred, err := credential(l.User)
+		if err != nil {
+			return nil, err
+		}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: cred}
+	}
 	var stderr bytes.Buffer
 	if l.Stream {
 		out := l.Out
@@ -49,6 +60,22 @@ func (l LocalExec) Run(ctx context.Context, dir, name string, args ...string) ([
 		err = fmt.Errorf("%s: %v: %s", name, err, strings.TrimSpace(stderr.String()))
 	}
 	return b, err
+}
+
+func credential(name string) (*syscall.Credential, error) {
+	u, err := user.Lookup(name)
+	if err != nil {
+		return nil, err
+	}
+	uid, err := strconv.ParseUint(u.Uid, 10, 32)
+	if err != nil {
+		return nil, err
+	}
+	gid, err := strconv.ParseUint(u.Gid, 10, 32)
+	if err != nil {
+		return nil, err
+	}
+	return &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}, nil
 }
 
 // Driver runs the workflow steps through Exec.
@@ -82,15 +109,22 @@ func (d *Driver) Provision(ctx context.Context, nodes []xcat.Node) error {
 	for _, img := range images {
 		names := byImage[img]
 		sort.Strings(names)
-		if _, err := d.Exec.Run(ctx, "", "nodeset", strings.Join(names, ","), "osimage="+img); err != nil {
+		if _, err := d.xcatExec().Run(ctx, "", "nodeset", strings.Join(names, ","), "osimage="+img); err != nil {
 			return fmt.Errorf("nodeset: %w", err)
 		}
 	}
 	sort.Strings(all)
-	if _, err := d.Exec.Run(ctx, "", "rpower", strings.Join(all, ","), "boot"); err != nil {
+	if _, err := d.xcatExec().Run(ctx, "", "rpower", strings.Join(all, ","), "boot"); err != nil {
 		return fmt.Errorf("rpower: %w", err)
 	}
 	return nil
+}
+
+func (d *Driver) xcatExec() Exec {
+	if d.XcatExec != nil {
+		return d.XcatExec
+	}
+	return d.Exec
 }
 
 // WaitReachable probes each node with ssh until all answer, for at most tries rounds.

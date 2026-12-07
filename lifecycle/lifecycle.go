@@ -398,10 +398,10 @@ func (m *Manager) step(ctx context.Context, j *Journal, step string) error {
 		if m.target.OSImage == "" {
 			return fmt.Errorf("%s has no provmethod (osimage)", n)
 		}
-		_, err := m.Exec.Run(ctx, "", "nodeset", n, "osimage="+m.target.OSImage)
+		_, err := m.xcatExec().Run(ctx, "", "nodeset", n, "osimage="+m.target.OSImage)
 		return err
 	case "boot", "reset", "off", "on":
-		_, err := m.Exec.Run(ctx, "", "rpower", n, step)
+		_, err := m.xcatExec().Run(ctx, "", "rpower", n, step)
 		return err
 	case "kubeadm-reset":
 		// The node may already be broken; this step only cleans up what it can.
@@ -552,6 +552,13 @@ func (m *Manager) sleep(ctx context.Context) {
 	case <-t.C:
 	case <-ctx.Done():
 	}
+}
+
+func (m *Manager) xcatExec() workflow.Exec {
+	if m.XcatExec != nil {
+		return m.XcatExec
+	}
+	return m.Exec
 }
 
 func (m *Manager) alive(pid int) bool {

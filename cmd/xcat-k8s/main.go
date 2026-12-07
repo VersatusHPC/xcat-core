@@ -31,6 +31,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/VersatusHPC/xcat-k8s/guard"
 	"github.com/VersatusHPC/xcat-k8s/inventory"
 	"github.com/VersatusHPC/xcat-k8s/lifecycle"
 	"github.com/VersatusHPC/xcat-k8s/workflow"
@@ -53,6 +54,8 @@ type opts struct {
 	stateDir    string
 	maxActive   int
 	node        string
+	xcatUser    string
+	xcatHome    string
 }
 
 func main() {
@@ -79,6 +82,8 @@ func main() {
 	fs.DurationVar(&o.drain, "drain-timeout", 5*time.Minute, "lifecycle: kubectl drain timeout")
 	fs.StringVar(&o.stateDir, "state-dir", "/var/lib/xcat-k8s", "lifecycle: journal and lock directory")
 	fs.IntVar(&o.maxActive, "max-active", 1, "lifecycle: nodes in maintenance at one time")
+	fs.StringVar(&o.xcatUser, "xcat-user", "xcat-k8s", "local user and xCAT identity that runs nodeset and rpower; empty runs them as the caller")
+	fs.StringVar(&o.xcatHome, "xcat-home", "/var/lib/xcat-k8s/client", "guard: home directory of -xcat-user")
 	// Accept flags before and after the node name.
 	args := os.Args[2:]
 	for {
@@ -109,12 +114,14 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "usage: xcat-k8s {inventory|provision|wait|deploy|validate|run} [flags]")
 	fmt.Fprintln(os.Stderr, "       xcat-k8s {reprovision|reboot|poweroff|poweron|add|remove|fence|resume|abort} [flags] NODE")
 	fmt.Fprintln(os.Stderr, "       xcat-k8s ops [flags]")
+	fmt.Fprintln(os.Stderr, "       xcat-k8s guard {install|status|uninstall} [flags]")
 	os.Exit(2)
 }
 
 func dispatch(ctx context.Context, cmd string, o opts) error {
 	client := &xcat.LsdefClient{Runner: xcat.ExecRunner{}}
-	d := &workflow.Driver{Exec: workflow.LocalExec{}, Interval: o.interval,
+	var xex workflow.Exec = workflow.LocalExec{User: o.xcatUser}
+	d := &workflow.Driver{Exec: workflow.LocalExec{}, XcatExec: xex, Interval: o.interval,
 		KubesprayDir: o.kubespray, Ansible: o.ansible, Tags: o.tags}
 	nodes := func() ([]xcat.Node, []string, string, error) {
 		ns, err := client.ListNodes(ctx, o.cfg.ControlPlaneGroup+","+o.cfg.WorkerGroup)
@@ -164,7 +171,7 @@ func dispatch(ctx context.Context, cmd string, o opts) error {
 		return nil
 	}
 	m := &lifecycle.Manager{
-		Exec: workflow.LocalExec{}, AnsibleExec: workflow.LocalExec{Stream: true}, Nodes: client,
+		Exec: workflow.LocalExec{}, XcatExec: xex, AnsibleExec: workflow.LocalExec{Stream: true}, Nodes: client,
 		CPGroup: o.cfg.ControlPlaneGroup, WorkerGroup: o.cfg.WorkerGroup, StateDir: o.stateDir,
 		KubesprayDir: o.kubespray, Ansible: o.ansible, Inventory: o.out,
 		WriteInventory: func(context.Context) error { return writeInv() },
@@ -178,6 +185,8 @@ func dispatch(ctx context.Context, cmd string, o opts) error {
 		return nil
 	}
 	switch cmd {
+	case "guard":
+		return runGuard(ctx, o)
 	case "reprovision", "reboot", "poweroff", "poweron", "add", "remove", "fence":
 		if err := needNode(); err != nil {
 			return err
@@ -262,4 +271,52 @@ func dispatch(ctx context.Context, cmd string, o opts) error {
 	}
 	usage()
 	return nil
+}
+
+func runGuard(ctx context.Context, o opts) error {
+	g := guard.Guard{Exec: workflow.LocalExec{}, User: o.xcatUser,
+		Noderange: o.cfg.ControlPlaneGroup + "," + o.cfg.WorkerGroup}
+	if o.xcatUser == "" {
+		return fmt.Errorf("the guard needs -xcat-user")
+	}
+	switch o.node {
+	case "install":
+		exists := func(p string) bool { _, err := os.Stat(p); return err == nil }
+		if err := guard.EnsureIdentity(ctx, workflow.LocalExec{}, o.xcatUser, o.xcatHome, exists); err != nil {
+			return err
+		}
+		n, err := g.Install(ctx)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("guard: %d policy rows written for noderange %s; xCAT identity %s\n", n, g.Noderange, o.xcatUser)
+		return nil
+	case "uninstall":
+		n, err := g.Uninstall(ctx)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("guard: %d policy rows removed\n", n)
+		return nil
+	case "status", "":
+		rep, err := g.Status(ctx)
+		if err != nil {
+			return err
+		}
+		for _, r := range rep.Missing {
+			fmt.Printf("missing\t%s\t%s %s %s\n", r.Priority, r.Rule, r.Commands, r.Noderange)
+		}
+		for _, r := range rep.Stale {
+			fmt.Printf("stale\t%s\t%s %s %s\n", r.Priority, r.Rule, r.Commands, r.Noderange)
+		}
+		for _, r := range rep.Foreign {
+			fmt.Printf("foreign\t%s\tname=%s rule=%s\n", r.Priority, r.Name, r.Rule)
+		}
+		if !rep.Installed() {
+			return fmt.Errorf("guard not installed")
+		}
+		fmt.Printf("guard installed for noderange %s\n", g.Noderange)
+		return nil
+	}
+	return fmt.Errorf("guard: unknown action %q", o.node)
 }

@@ -64,7 +64,16 @@ var parkedReprovision = []string{"delete", "nodeset", "boot", "wait-ssh", "join"
 // After one of these steps the node no longer runs its workload, so a failure cannot roll back.
 var destructive = map[string]bool{"delete": true, "nodeset": true, "boot": true, "reset": true, "off": true, "on": true}
 
-const outOfService = "node.kubernetes.io/out-of-service"
+const (
+	outOfService = "node.kubernetes.io/out-of-service"
+	maintenance  = "xcat-k8s/maintenance"
+)
+
+// registerTainted makes the kubelet create the node object with the maintenance taint.
+// A rejoined node object is new and carries no cordon, so without the taint the scheduler
+// uses the node before wait-ready has run. The flag replaces any kubelet_custom_flags of the
+// inventory for this one host.
+var registerTainted = `{"kubelet_custom_flags":["--register-with-taints=` + maintenance + `=true:NoSchedule"]}`
 
 // Journal is the state of one operation on one node, kept in <StateDir>/ops/<node>.json.
 type Journal struct {
@@ -352,9 +361,17 @@ func (m *Manager) step(ctx context.Context, j *Journal, step string) error {
 		if st, err := m.getNode(ctx, n); err == nil {
 			j.BootID = st.BootID
 		}
-	case "cordon", "uncordon":
+	case "cordon":
 		_, err := m.kubectl(ctx, step, n)
 		return err
+	case "uncordon":
+		if _, err := m.kubectl(ctx, "uncordon", n); err != nil {
+			return err
+		}
+		_, err := m.kubectl(ctx, "taint", "nodes", n, maintenance+":NoSchedule-")
+		if err != nil && !strings.Contains(err.Error(), "not found") {
+			return err
+		}
 	case "drain":
 		_, err := m.kubectl(ctx, "drain", n, "--ignore-daemonsets", "--delete-emptydir-data",
 			fmt.Sprintf("--timeout=%ds", int(m.DrainTimeout.Seconds())))
@@ -418,7 +435,7 @@ func (m *Manager) join(ctx context.Context, n string) error {
 	if _, err := ex.Run(ctx, m.KubesprayDir, m.Ansible, "-i", m.Inventory, "-b", "playbooks/facts.yml"); err != nil {
 		return fmt.Errorf("kubespray facts: %w", err)
 	}
-	if _, err := ex.Run(ctx, m.KubesprayDir, m.Ansible, "-i", m.Inventory, "-b", "scale.yml", "--limit", n); err != nil {
+	if _, err := ex.Run(ctx, m.KubesprayDir, m.Ansible, "-i", m.Inventory, "-b", "scale.yml", "--limit", n, "-e", registerTainted); err != nil {
 		return fmt.Errorf("kubespray scale: %w", err)
 	}
 	return nil

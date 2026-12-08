@@ -43,6 +43,7 @@ var (
 	ErrBusy        = errors.New("another operation is running on this node")
 	ErrInterrupted = errors.New("an earlier operation on this node was interrupted")
 	ErrConflict    = errors.New("another node is in maintenance")
+	ErrReserved    = errors.New("the node is reserved by another owner")
 )
 
 // The step names of each operation. "park" ends an operation that leaves the node out of
@@ -84,6 +85,7 @@ type Journal struct {
 	PID     int       `json:"pid"`
 	Force   bool      `json:"force"`
 	BootID  string    `json:"boot_id,omitempty"`
+	Image   string    `json:"image,omitempty"`
 	Parked  bool      `json:"parked"`
 	Started time.Time `json:"started"`
 }
@@ -107,7 +109,9 @@ type Coordinator interface {
 
 // Options change how one operation runs.
 type Options struct {
-	Force bool // continue past a Kubernetes check that fails (emergency override)
+	Force bool   // continue past a Kubernetes check that fails (emergency override)
+	Image string // reprovision and add: install this osimage instead of the node's provmethod
+	Owner string // the owner of the node's reservation, if it has one
 }
 
 // Manager runs lifecycle operations from the management node.
@@ -131,8 +135,9 @@ type Manager struct {
 	PID            int
 	Alive          func(pid int) bool
 	Log            io.Writer
-	Coord          Coordinator // nil keeps the lock and the records on this host only
-	Host           string      // name of this management node in Coord records
+	Coord          Coordinator                       // nil keeps the lock and the records on this host only
+	Host           string                            // name of this management node in Coord records
+	ReservedBy     func(node string) (string, error) // owner of the node's reservation; nil or "" is free
 
 	cps    []string
 	target xcat.Node

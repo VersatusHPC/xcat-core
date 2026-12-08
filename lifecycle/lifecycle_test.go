@@ -724,3 +724,50 @@ func TestParkedRecordIsVisibleAndDoesNotCountAsActive(t *testing.T) {
 		t.Fatalf("poweron of a node parked by mn1 from mn2: err = %v", err)
 	}
 }
+
+func TestReprovisionUsesTheRequestedImage(t *testing.T) {
+	f := (&fakeExec{}).
+		seq("kubectl get node w1 -o json", nodeJSON("w1", true, "a"), nodeJSON("w1", false, "a"), nodeJSON("w1", true, "b"))
+	m := manager(t, f)
+	if err := m.Run(context.Background(), Reprovision, "w1", Options{Image: "img7"}); err != nil {
+		t.Fatal(err)
+	}
+	f.inOrder(t, "nodeset w1 osimage=img7")
+	f.never(t, "osimage=img9")
+}
+
+func TestImageIsKeptForResume(t *testing.T) {
+	f := (&fakeExec{}).on("kubectl get node w1", nodeJSON("w1", true, "a"), nil)
+	m := manager(t, f)
+	m.PID = 7 // a dead process
+	j, err := m.admit(Reprovision, "w1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Image = "img7"
+	j.Next = 4 // nodeset
+	if err := m.save(j); err != nil {
+		t.Fatal(err)
+	}
+	m.PID = 4242
+	f2 := (&fakeExec{}).seq("kubectl get node w1", nodeJSON("w1", false, "a"), nodeJSON("w1", true, "b"))
+	m.Exec = f2
+	if err := m.Resume(context.Background(), "w1"); err != nil {
+		t.Fatal(err)
+	}
+	f2.inOrder(t, "nodeset w1 osimage=img7")
+}
+
+func TestReservedNodeRefusesAnotherOwner(t *testing.T) {
+	f := (&fakeExec{}).seq("kubectl get node w1", nodeJSON("w1", true, "a"), nodeJSON("w1", true, "b"))
+	m := manager(t, f)
+	m.ReservedBy = func(node string) (string, error) { return "clusterA", nil }
+	err := m.Run(context.Background(), Reboot, "w1", Options{})
+	if !errors.Is(err, ErrReserved) || !strings.Contains(err.Error(), "clusterA") {
+		t.Fatalf("err = %v", err)
+	}
+	f.never(t, "kubectl cordon", "rpower")
+	if err := m.Run(context.Background(), Reboot, "w1", Options{Owner: "clusterA"}); err != nil {
+		t.Fatalf("owner: %v", err)
+	}
+}

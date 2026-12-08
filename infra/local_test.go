@@ -1,0 +1,527 @@
+package infra
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/VersatusHPC/xcat-k8s/lifecycle"
+	"github.com/VersatusHPC/xcat-k8s/reserve"
+	"github.com/VersatusHPC/xcat-k8s/xcat"
+)
+
+// fakeExec records every argv and answers by the first rule whose fragment it contains.
+// A rule with a gate blocks until the gate is closed.
+type rule struct {
+	frag string
+	out  string
+	err  error
+	gate chan struct{}
+}
+
+type fakeExec struct {
+	mu    sync.Mutex
+	calls []string
+	rules []rule
+}
+
+func (f *fakeExec) on(frag, out string, err error) *fakeExec {
+	f.rules = append(f.rules, rule{frag: frag, out: out, err: err})
+	return f
+}
+
+func (f *fakeExec) Run(ctx context.Context, _ string, name string, args ...string) ([]byte, error) {
+	argv := strings.Join(append([]string{name}, args...), " ")
+	f.mu.Lock()
+	f.calls = append(f.calls, argv)
+	rs := f.rules
+	f.mu.Unlock()
+	for _, r := range rs {
+		if strings.Contains(argv, r.frag) {
+			if r.gate != nil {
+				select {
+				case <-r.gate:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			return []byte(r.out), r.err
+		}
+	}
+	return nil, nil
+}
+
+func (f *fakeExec) list() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.calls...)
+}
+
+func (f *fakeExec) count(frag string) int {
+	n := 0
+	for _, c := range f.list() {
+		if strings.Contains(c, frag) {
+			n++
+		}
+	}
+	return n
+}
+
+func (f *fakeExec) inOrder(t *testing.T, frags ...string) {
+	t.Helper()
+	calls := f.list()
+	last := -1
+	for _, s := range frags {
+		i := -1
+		for j := last + 1; j < len(calls); j++ {
+			if strings.Contains(calls[j], s) {
+				i = j
+				break
+			}
+		}
+		if i < 0 {
+			t.Fatalf("no call %q after position %d\ncalls:\n%s", s, last, strings.Join(calls, "\n"))
+		}
+		last = i
+	}
+}
+
+// fakeXcat answers lsdef from a fixed node set. status, when set, gives the
+// nodelist.status of a node for its n-th read.
+type fakeXcat struct {
+	mu     sync.Mutex
+	nodes  []xcat.Node
+	status func(node string, n int) string
+	reads  map[string]int
+}
+
+func (c *fakeXcat) ListNodes(_ context.Context, noderange string) ([]xcat.Node, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.reads == nil {
+		c.reads = map[string]int{}
+	}
+	want := map[string]bool{}
+	for _, p := range strings.Split(noderange, ",") {
+		if p != "" {
+			want[p] = true
+		}
+	}
+	var out []xcat.Node
+	for _, n := range c.nodes {
+		match := len(want) == 0 || want[n.Name]
+		for _, g := range n.Groups {
+			match = match || want[g]
+		}
+		if !match {
+			continue
+		}
+		if c.status != nil {
+			c.reads[n.Name]++
+			attrs := map[string]string{}
+			for k, v := range n.Attrs {
+				attrs[k] = v
+			}
+			attrs["status"] = c.status(n.Name, c.reads[n.Name])
+			n.Attrs = attrs
+		}
+		out = append(out, n)
+	}
+	if len(out) == 0 && len(want) == 1 && !strings.HasPrefix(noderange, "k8s-") {
+		return nil, fmt.Errorf("lsdef -t node -z %s: exit status 1: Error: Could not find an object named '%s' of type 'node'.", noderange, noderange)
+	}
+	return out, nil
+}
+
+func (c *fakeXcat) ListNetworks(context.Context) ([]xcat.Network, error) { return nil, nil }
+
+func mk(name, groups string, extra ...string) xcat.Node {
+	attrs := map[string]string{"groups": groups, "provmethod": "img9", "ip": "192.0.2.10",
+		"mac": "52:54:00:00:00:01", "arch": "x86_64", "mgt": "kvm", "status": "booted"}
+	for i := 0; i+1 < len(extra); i += 2 {
+		attrs[extra[i]] = extra[i+1]
+	}
+	return xcat.NodeFromObject(xcat.Object{Name: name, Attrs: attrs})
+}
+
+func nodeJSON(name string, ready bool, boot string) string {
+	st := "False"
+	if ready {
+		st = "True"
+	}
+	return fmt.Sprintf(`{"metadata":{"name":%q},"status":{"nodeInfo":{"bootID":%q},"conditions":[{"type":"Ready","status":%q}]}}`, name, boot, st)
+}
+
+type env struct {
+	l    *Local
+	x    *fakeExec // xCAT commands (xcat-k8s identity)
+	e    *fakeExec // ssh, kubectl, ansible
+	xc   *fakeXcat
+	dir  string
+	ctx  context.Context
+	stop context.CancelFunc
+}
+
+func newEnv(t *testing.T, dir string) *env {
+	t.Helper()
+	if dir == "" {
+		dir = t.TempDir()
+	}
+	ev := &env{x: &fakeExec{}, e: &fakeExec{}, dir: dir}
+	ev.xc = &fakeXcat{nodes: []xcat.Node{
+		mk("cp1", "k8s-cp,all"), mk("w1", "k8s-worker,all"),
+		mk("n1", "compute,gpu,all", "arch", "ppc64le", "mac", "52:54:00:aa:bb:cc", "status", "standingby"),
+		mk("n2", "compute,all"),
+	}}
+	ev.l = &Local{
+		Nodes: ev.xc, XcatExec: ev.x, Exec: ev.e,
+		Reservations: &reserve.Store{Dir: dir + "/reservations"},
+		StateDir:     dir, CPGroup: "k8s-cp", WorkerGroup: "k8s-worker",
+		Interval: time.Millisecond, Tries: 5, Sleep: func(time.Duration) {},
+		NewManager: func(log io.Writer) *lifecycle.Manager {
+			return &lifecycle.Manager{Exec: ev.e, XcatExec: ev.x, Nodes: ev.xc, CPGroup: "k8s-cp", WorkerGroup: "k8s-worker",
+				StateDir: dir + "/lifecycle", KubesprayDir: "/ks", Ansible: "ansible-playbook", Inventory: "/inv.ini",
+				WriteInventory: func(context.Context) error { return nil },
+				DrainTimeout:   time.Minute, Tries: 5, Interval: time.Millisecond, Sleep: func(time.Duration) {},
+				MaxActive: 1, PID: os.Getpid(), Alive: func(pid int) bool { return pid == os.Getpid() }, Log: log}
+		},
+	}
+	ev.ctx, ev.stop = context.WithCancel(WithPrincipal(context.Background(), "capx"))
+	t.Cleanup(ev.stop)
+	if err := ev.l.Start(ev.ctx); err != nil {
+		t.Fatal(err)
+	}
+	return ev
+}
+
+func (ev *env) wait(t *testing.T, id string) Operation {
+	t.Helper()
+	ev.l.Wait()
+	op, err := ev.l.GetOperation(ev.ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return op
+}
+
+func reason(t *testing.T, err error, want string) {
+	t.Helper()
+	if ReasonOf(err) != want {
+		t.Fatalf("err = %v, want reason %s", err, want)
+	}
+}
+
+func TestListNodesReadsXcatAndAddsRoleAndReservation(t *testing.T) {
+	ev := newEnv(t, "")
+	if _, err := ev.l.Reserve(ev.ctx, "n1", "clusterA"); err != nil {
+		t.Fatal(err)
+	}
+	ns, err := ev.l.ListNodes(ev.ctx, Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	by := map[string]Node{}
+	for _, n := range ns {
+		by[n.ID] = n
+	}
+	if len(ns) != 4 || by["cp1"].Role != RoleControlPlane || by["w1"].Role != RoleWorker || by["n1"].Role != "" {
+		t.Fatalf("nodes = %+v", ns)
+	}
+	n1 := by["n1"]
+	if n1.Arch != "ppc64le" || n1.MAC != "52:54:00:aa:bb:cc" || n1.Status != "standingby" || n1.OSImage != "img9" || n1.Mgt != "kvm" {
+		t.Fatalf("n1 = %+v", n1)
+	}
+	if n1.Reservation == nil || n1.Reservation.Owner != "clusterA" || n1.Reservation.Principal != "capx" {
+		t.Fatalf("n1 reservation = %+v", n1.Reservation)
+	}
+	ns, err = ev.l.ListNodes(ev.ctx, Filter{Groups: []string{"compute"}, Available: true})
+	if err != nil || len(ns) != 1 || ns[0].ID != "n2" {
+		t.Fatalf("available compute = %+v, %v", ns, err)
+	}
+	ns, _ = ev.l.ListNodes(ev.ctx, Filter{Groups: []string{"compute", "gpu"}})
+	if len(ns) != 1 || ns[0].ID != "n1" {
+		t.Fatalf("compute+gpu = %+v", ns)
+	}
+}
+
+func TestUnknownNodeIsNotFound(t *testing.T) {
+	ev := newEnv(t, "")
+	_, err := ev.l.GetNode(ev.ctx, "nope")
+	reason(t, err, ReasonNotFound)
+	_, err = ev.l.Reserve(ev.ctx, "nope", "a")
+	reason(t, err, ReasonNotFound)
+}
+
+func TestReservationConflictsAreStructured(t *testing.T) {
+	ev := newEnv(t, "")
+	if _, err := ev.l.Reserve(ev.ctx, "n1", "A"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ev.l.Reserve(ev.ctx, "n1", "A"); err != nil {
+		t.Fatalf("repeated reserve: %v", err)
+	}
+	_, err := ev.l.Reserve(ev.ctx, "n1", "B")
+	reason(t, err, ReasonReservedByOther)
+	reason(t, ev.l.Release(ev.ctx, "n1", "B"), ReasonReservedByOther)
+	_, err = ev.l.Reserve(ev.ctx, "n1", "")
+	reason(t, err, ReasonInvalid)
+}
+
+func TestMutationsNeedTheReservation(t *testing.T) {
+	ev := newEnv(t, "")
+	_, err := ev.l.Provision(ev.ctx, "n1", "img2", "A")
+	reason(t, err, ReasonNotReserved)
+	ev.l.Reserve(ev.ctx, "n1", "B")
+	_, err = ev.l.Provision(ev.ctx, "n1", "img2", "A")
+	reason(t, err, ReasonReservedByOther)
+	_, err = ev.l.SetPower(ev.ctx, "n1", PowerOff, "A")
+	reason(t, err, ReasonReservedByOther)
+	if c := ev.x.list(); len(c) != 0 {
+		t.Fatalf("xCAT commands ran: %v", c)
+	}
+}
+
+func TestProvisionOfAPoolNodeInstallsAndWaitsUntilBooted(t *testing.T) {
+	ev := newEnv(t, "")
+	ev.xc.status = func(node string, n int) string {
+		if node == "n1" && n < 4 {
+			return "installing"
+		}
+		return "booted"
+	}
+	ev.l.Reserve(ev.ctx, "n1", "A")
+	op, err := ev.l.Provision(ev.ctx, "n1", "img2", "A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if op.ID == "" || op.Kind != "provision" || op.Principal != "capx" || op.Owner != "A" {
+		t.Fatalf("op = %+v", op)
+	}
+	op = ev.wait(t, op.ID)
+	if op.State != Succeeded {
+		t.Fatalf("op = %+v", op)
+	}
+	ev.x.inOrder(t, "nodeset n1 osimage=img2", "rpower n1 boot")
+	ev.e.inOrder(t, "n1 true")
+	if ev.xc.reads["n1"] < 4 {
+		t.Fatalf("finished before xCAT reported booted (reads=%d)", ev.xc.reads["n1"])
+	}
+}
+
+func TestProvisionThatNeverBootsFails(t *testing.T) {
+	ev := newEnv(t, "")
+	ev.xc.status = func(string, int) string { return "installing" }
+	ev.l.Reserve(ev.ctx, "n1", "A")
+	op, err := ev.l.Provision(ev.ctx, "n1", "img2", "A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	op = ev.wait(t, op.ID)
+	if op.State != Failed || op.Error == nil || !strings.Contains(op.Error.Message, "installing") {
+		t.Fatalf("op = %+v", op)
+	}
+}
+
+func TestProvisionOfAWorkerDrainsThroughLifecycle(t *testing.T) {
+	ev := newEnv(t, "")
+	s := &fakeSeq{mu: &sync.Mutex{}, i: new(int),
+		outs: []string{nodeJSON("w1", true, "a"), nodeJSON("w1", false, "a"), nodeJSON("w1", true, "b")}}
+	ev.l.NewManager = wrapExec(ev, s)
+	ev.l.Reserve(ev.ctx, "w1", "A")
+	op, err := ev.l.Provision(ev.ctx, "w1", "img3", "A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if op = ev.wait(t, op.ID); op.State != Succeeded {
+		t.Fatalf("op = %+v", op)
+	}
+	s.f.inOrder(t, "kubectl cordon w1", "kubectl drain w1", "kubectl delete node w1")
+	ev.x.inOrder(t, "nodeset w1 osimage=img3", "rpower w1 boot")
+	s.f.inOrder(t, "scale.yml --limit w1", "kubectl uncordon w1")
+}
+
+// fakeSeq answers "kubectl get node" from outs in order, the last one repeating.
+type fakeSeq struct {
+	mu   *sync.Mutex
+	i    *int
+	outs []string
+	f    fakeExec
+}
+
+func (s *fakeSeq) Run(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+	out, err := s.f.Run(ctx, dir, name, args...)
+	if strings.Contains(strings.Join(args, " "), "kubectl get node") {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		o := s.outs[len(s.outs)-1]
+		if *s.i < len(s.outs) {
+			o = s.outs[*s.i]
+		}
+		*s.i++
+		return []byte(o), nil
+	}
+	return out, err
+}
+
+func wrapExec(ev *env, ex *fakeSeq) func(io.Writer) *lifecycle.Manager {
+	orig := ev.l.NewManager
+	return func(log io.Writer) *lifecycle.Manager {
+		m := orig(log)
+		m.Exec = ex
+		return m
+	}
+}
+
+func TestPowerOffOfAWorkerDrainsFirst(t *testing.T) {
+	ev := newEnv(t, "")
+	s := &fakeSeq{mu: &sync.Mutex{}, i: new(int), outs: []string{nodeJSON("w1", true, "a")}}
+	ev.l.NewManager = wrapExec(ev, s)
+	ev.l.Reserve(ev.ctx, "w1", "A")
+	op, err := ev.l.SetPower(ev.ctx, "w1", PowerOff, "A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if op = ev.wait(t, op.ID); op.State != Succeeded || op.Kind != "power-off" {
+		t.Fatalf("op = %+v", op)
+	}
+	s.f.inOrder(t, "kubectl cordon w1", "kubectl drain w1")
+	ev.x.inOrder(t, "rpower w1 off")
+}
+
+func TestFailedDrainFailsTheOperationWithAReason(t *testing.T) {
+	ev := newEnv(t, "")
+	s := &fakeSeq{mu: &sync.Mutex{}, i: new(int), outs: []string{nodeJSON("w1", true, "a")}}
+	s.f.on("kubectl drain w1", "", errors.New("Cannot evict pod as it would violate the pod's disruption budget"))
+	ev.l.NewManager = wrapExec(ev, s)
+	ev.l.Reserve(ev.ctx, "w1", "A")
+	op, _ := ev.l.SetPower(ev.ctx, "w1", PowerReboot, "A")
+	op = ev.wait(t, op.ID)
+	if op.State != Failed || op.Error == nil || op.Error.Reason != ReasonUnsafe || !strings.Contains(op.Error.Message, "disruption budget") {
+		t.Fatalf("op = %+v", op)
+	}
+	if ev.x.count("rpower") != 0 {
+		t.Fatalf("rpower ran: %v", ev.x.list())
+	}
+}
+
+func TestPowerOfAPoolNodeIsPlainRpower(t *testing.T) {
+	ev := newEnv(t, "")
+	ev.l.Reserve(ev.ctx, "n1", "A")
+	op, err := ev.l.SetPower(ev.ctx, "n1", PowerReboot, "A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if op = ev.wait(t, op.ID); op.State != Succeeded {
+		t.Fatalf("op = %+v", op)
+	}
+	ev.x.inOrder(t, "rpower n1 reset")
+	_, err = ev.l.SetPower(ev.ctx, "n1", PowerState("explode"), "A")
+	reason(t, err, ReasonInvalid)
+}
+
+func TestControlPlaneIsRefused(t *testing.T) {
+	ev := newEnv(t, "")
+	ev.l.Reserve(ev.ctx, "cp1", "A")
+	_, err := ev.l.SetPower(ev.ctx, "cp1", PowerOff, "A")
+	reason(t, err, ReasonUnsafe)
+	_, err = ev.l.Provision(ev.ctx, "cp1", "img", "A")
+	reason(t, err, ReasonUnsafe)
+	if ev.x.count("rpower")+ev.x.count("nodeset") != 0 {
+		t.Fatalf("xCAT commands ran: %v", ev.x.list())
+	}
+}
+
+func TestIdempotencyKeyReturnsTheSameOperation(t *testing.T) {
+	ev := newEnv(t, "")
+	ev.l.Reserve(ev.ctx, "n1", "A")
+	ev.l.Reserve(ev.ctx, "n2", "A")
+	ctx := WithIdempotencyKey(ev.ctx, "key-1")
+	a, err := ev.l.SetPower(ctx, "n1", PowerReboot, "A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev.l.Wait()
+	b, err := ev.l.SetPower(ctx, "n1", PowerReboot, "A")
+	if err != nil || b.ID != a.ID {
+		t.Fatalf("second call: %+v, %v (first %s)", b, err, a.ID)
+	}
+	ev.l.Wait()
+	if n := ev.x.count("rpower n1 reset"); n != 1 {
+		t.Fatalf("rpower ran %d times", n)
+	}
+	_, err = ev.l.SetPower(ctx, "n2", PowerReboot, "A")
+	reason(t, err, ReasonIdempotency)
+}
+
+func TestSecondOperationOnABusyNodeIsRefused(t *testing.T) {
+	ev := newEnv(t, "")
+	gate := make(chan struct{})
+	ev.x.rules = append(ev.x.rules, rule{frag: "rpower n1 off", gate: gate})
+	ev.l.Reserve(ev.ctx, "n1", "A")
+	op, err := ev.l.SetPower(ev.ctx, "n1", PowerOff, "A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = ev.l.SetPower(ev.ctx, "n1", PowerOn, "A")
+	reason(t, err, ReasonBusy)
+	reason(t, ev.l.Release(ev.ctx, "n1", "A"), ReasonBusy)
+	n, _ := ev.l.GetNode(ev.ctx, "n1")
+	if n.Operation != op.ID {
+		t.Fatalf("node operation = %q, want %q", n.Operation, op.ID)
+	}
+	close(gate)
+	if op = ev.wait(t, op.ID); op.State != Succeeded {
+		t.Fatalf("op = %+v", op)
+	}
+	if err := ev.l.Release(ev.ctx, "n1", "A"); err != nil {
+		t.Fatalf("release after the operation: %v", err)
+	}
+}
+
+func TestRunningOperationIsInterruptedAfterARestart(t *testing.T) {
+	ev := newEnv(t, "")
+	gate := make(chan struct{})
+	ev.x.rules = append(ev.x.rules, rule{frag: "rpower n1 off", gate: gate})
+	ev.l.Reserve(ev.ctx, "n1", "A")
+	op, err := ev.l.SetPower(ev.ctx, "n1", PowerOff, "A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A second service on the same state directory stands for the restarted one.
+	ev2 := newEnv(t, ev.dir)
+	got, err := ev2.l.GetOperation(ev2.ctx, op.ID)
+	if err != nil || got.State != Interrupted || got.Owner != "A" {
+		t.Fatalf("after restart: %+v, %v", got, err)
+	}
+	ops, _ := ev2.l.ListOperations(ev2.ctx, "n1")
+	if len(ops) != 1 {
+		t.Fatalf("operations of n1 = %+v", ops)
+	}
+	if _, err := ev2.l.SetPower(ev2.ctx, "n1", PowerOn, "A"); err != nil {
+		t.Fatalf("an interrupted operation still blocks the node: %v", err)
+	}
+	ev2.l.Wait()
+	close(gate)
+	ev.l.Wait()
+}
+
+func TestStatusReportsPowerReservationAndOperation(t *testing.T) {
+	ev := newEnv(t, "")
+	ev.x.on("rpower n1 stat", "n1: off\n", nil)
+	ev.l.Reserve(ev.ctx, "n1", "A")
+	op, _ := ev.l.SetPower(ev.ctx, "n1", PowerOff, "A")
+	ev.l.Wait()
+	st, err := ev.l.GetStatus(ev.ctx, "n1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Power != "off" || st.Status != "standingby" || st.Reservation == nil || st.Operation == nil || st.Operation.ID != op.ID {
+		t.Fatalf("status = %+v", st)
+	}
+}

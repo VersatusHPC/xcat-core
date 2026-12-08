@@ -2358,16 +2358,24 @@ sub ubuntu_subiquity_apt_mirror
 # The key curtin names in the Deb822 source it writes for the primary apt mirror on 24.04 and later.
 my $UBUNTU_ARCHIVE_KEYRING = '/usr/share/keyrings/ubuntu-archive-keyring.gpg';
 
-# The apt lines that keep the recommended packages out of the install. ospkgs installs without
-# them and the installer matches it. ppc64el is the exception: curtin installs a bootloader
-# package of its own for UEFI and for s390x only, and on a PReP machine install_grub runs
-# "dpkg-reconfigure grub-ieee1275" on a package the Ubuntu kernel image only recommends.
-sub ubuntu_subiquity_no_recommends_lines
+# The apt.conf lines of the installer. curtin writes them to the target, and Subiquity restores
+# them before its final apt-get update; the late commands remove them.
+#
+# Retries: that apt-get update reads the online archive, and Subiquity fails the whole install
+# when it fails. apt retries 3 times by default, 7 seconds in all; 8 retries wait about 2 minutes.
+#
+# Install-Recommends: ospkgs installs without the recommended packages and the installer matches
+# it. ppc64el is the exception: curtin installs a bootloader package of its own for UEFI and for
+# s390x only, and on a PReP machine install_grub runs "dpkg-reconfigure grub-ieee1275" on a
+# package the Ubuntu kernel image only recommends.
+sub ubuntu_subiquity_apt_conf_lines
 {
     my ($osarch) = @_;
 
-    return () if defined($osarch) && $osarch =~ /^ppc64/i;
-    return (q(    conf: 'APT::Install-Recommends "false";'));
+    my @conf = ('      Acquire::Retries "8";');
+    push @conf, '      APT::Install-Recommends "false";'
+      unless defined($osarch) && $osarch =~ /^ppc64/i;
+    return ( '    conf: |', @conf );
 }
 
 sub ubuntu_subiquity_apt_config
@@ -2397,7 +2405,7 @@ sub ubuntu_subiquity_apt_config
             '  apt:',
             '    preserve_sources_list: false',
             '    geoip: false',
-            ubuntu_subiquity_no_recommends_lines($osarch),
+            ubuntu_subiquity_apt_conf_lines($osarch),
             '    mirror-selection:',
             '      primary:',
             "      - uri: $online_mirror",
@@ -2443,7 +2451,7 @@ sub ubuntu_subiquity_apt_config
         '    preserve_sources_list: false',
         '    fallback: offline-install',
         '    geoip: false',
-        ubuntu_subiquity_no_recommends_lines($osarch),
+        ubuntu_subiquity_apt_conf_lines($osarch),
         '    disable_suites:',
         '      - updates',
         '      - backports',

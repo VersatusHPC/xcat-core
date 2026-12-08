@@ -131,3 +131,18 @@ func TestValidateAsksFirstControlPlane(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// A systemd unit starts xcat-k8s without the login profile that puts xCAT on PATH.
+func TestXcatPathAddsTheXcatDirectoriesOnce(t *testing.T) {
+	for _, c := range []struct{ path, root, want string }{
+		{"/usr/bin:/bin", "", "/usr/bin:/bin:/opt/xcat/bin:/opt/xcat/sbin"},
+		{"/usr/bin", "/x", "/usr/bin:/x/bin:/x/sbin"},
+		{"/opt/xcat/bin:/usr/bin:/opt/xcat/sbin", "/opt/xcat", "/opt/xcat/bin:/usr/bin:/opt/xcat/sbin"},
+		{"/opt/xcat/bin:/usr/bin", "", "/opt/xcat/bin:/usr/bin:/opt/xcat/sbin"},
+		{"", "", "/opt/xcat/bin:/opt/xcat/sbin"},
+	} {
+		if got := XcatPath(c.path, c.root); got != c.want {
+			t.Errorf("XcatPath(%q, %q) = %q, want %q", c.path, c.root, got, c.want)
+		}
+	}
+}

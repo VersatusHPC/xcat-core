@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -39,8 +40,18 @@ func (f *fakeProvider) ListNodes(ctx context.Context, fl infra.Filter) ([]infra.
 func (f *fakeProvider) GetNode(ctx context.Context, id string) (infra.Node, error) {
 	return infra.Node{ID: id}, f.rec(ctx, "get "+id)
 }
-func (f *fakeProvider) Reserve(ctx context.Context, id, owner string) (reserve.Reservation, error) {
-	return reserve.Reservation{Node: id, Owner: owner, Principal: infra.Principal(ctx)}, f.rec(ctx, "reserve "+id+" "+owner)
+func (f *fakeProvider) Reserve(ctx context.Context, id, owner string, ttl time.Duration) (reserve.Reservation, error) {
+	return reserve.Reservation{Node: id, Owner: owner, Principal: infra.Principal(ctx)}, f.rec(ctx, "reserve "+id+" "+owner+" ttl="+ttl.String())
+}
+func (f *fakeProvider) Remove(ctx context.Context, id, owner string) (infra.Operation, error) {
+	return infra.Operation{ID: "op-3", Node: id, Kind: "remove", Owner: owner, State: infra.Pending}, f.rec(ctx, "remove "+id+" "+owner)
+}
+func (f *fakeProvider) Add(ctx context.Context, id, image, owner string) (infra.Operation, error) {
+	return infra.Operation{ID: "op-4", Node: id, Kind: "add", Image: image, Owner: owner, State: infra.Pending},
+		f.rec(ctx, "add "+id+" "+image+" "+owner)
+}
+func (f *fakeProvider) Resume(ctx context.Context, id, owner string) (infra.Operation, error) {
+	return infra.Operation{ID: "op-5", Node: id, Kind: "resume", Owner: owner, State: infra.Pending}, f.rec(ctx, "resume "+id+" "+owner)
 }
 func (f *fakeProvider) Release(ctx context.Context, id, owner string) error {
 	return f.rec(ctx, "release "+id+" "+owner)
@@ -48,6 +59,10 @@ func (f *fakeProvider) Release(ctx context.Context, id, owner string) error {
 func (f *fakeProvider) Provision(ctx context.Context, id, image, owner string) (infra.Operation, error) {
 	return infra.Operation{ID: "op-1", Node: id, Kind: "provision", Image: image, Owner: owner, State: infra.Pending},
 		f.rec(ctx, "provision "+id+" "+image+" "+owner)
+}
+func (f *fakeProvider) ProvisionWithBootstrap(ctx context.Context, id, image, owner string, b []byte) (infra.Operation, error) {
+	return infra.Operation{ID: "op-6", Node: id, Kind: "provision", Image: image, Owner: owner, State: infra.Pending},
+		f.rec(ctx, "provision "+id+" "+image+" "+owner+" bootstrap="+string(b))
 }
 func (f *fakeProvider) GetStatus(ctx context.Context, id string) (infra.NodeStatus, error) {
 	return infra.NodeStatus{ID: id, Power: "on"}, f.rec(ctx, "status "+id)
@@ -130,7 +145,7 @@ func TestClientRoundTripsThroughTheServer(t *testing.T) {
 	if err != nil || len(ns) != 1 || ns[0].ID != "n1" || ns[0].Arch != "x86_64" {
 		t.Fatalf("list: %+v %v", ns, err)
 	}
-	r, err := c.Reserve(ctx, "n1", "clusterA")
+	r, err := c.Reserve(ctx, "n1", "clusterA", 0)
 	if err != nil || r.Owner != "clusterA" || r.Principal != "capx-a" {
 		t.Fatalf("reserve: %+v %v", r, err)
 	}
@@ -156,7 +171,7 @@ func TestClientRoundTripsThroughTheServer(t *testing.T) {
 	}
 	want := []string{
 		"list groups=compute,gpu available=y principal=capx-a",
-		"reserve n1 clusterA principal=capx-a",
+		"reserve n1 clusterA ttl=0s principal=capx-a",
 		"provision n1 rocky9-k8s clusterA principal=capx-a",
 		"power n1 reboot clusterA principal=capx-a",
 		"op op-1 principal=capx-a",
@@ -188,7 +203,7 @@ func TestErrorsKeepTheirReasonAcrossTheWire(t *testing.T) {
 	for _, c := range cases {
 		p, cl, _, ts := setup(t)
 		p.err = c.err
-		_, err := cl.Reserve(context.Background(), "n1", "A")
+		_, err := cl.Reserve(context.Background(), "n1", "A", 0)
 		var e *infra.Error
 		if !errors.As(err, &e) || e.Reason != c.reason {
 			t.Errorf("%v: client err = %v, want reason %s", c.err, err, c.reason)
@@ -233,6 +248,10 @@ func TestBadRequestsAreRefusedBeforeTheProvider(t *testing.T) {
 		{"POST", "/v1/nodes/n1/power", `{"owner":"A"`},
 		{"POST", "/v1/nodes/n1/provision", `{"owner":"A"}`},
 		{"PUT", "/v1/nodes/n1/reservation", `{}`},
+		{"PUT", "/v1/nodes/n1/reservation", `{"owner":"A","ttlSeconds":-5}`},
+		{"POST", "/v1/nodes/n1/remove", `{}`},
+		{"POST", "/v1/nodes/n1/add", `{}`},
+		{"POST", "/v1/nodes/n1/resume", `{}`},
 	} {
 		req, _ := http.NewRequest(c.method, ts.URL+c.path, strings.NewReader(c.body))
 		req.Header.Set("Authorization", "Bearer s3cret")
@@ -256,10 +275,10 @@ func TestMutatingRequestsAreAudited(t *testing.T) {
 	p, c, audit, _ := setup(t)
 	ctx := context.Background()
 	c.ListNodes(ctx, infra.Filter{})
-	c.Reserve(ctx, "n1", "clusterA")
+	c.Reserve(ctx, "n1", "clusterA", 0)
 	c.Provision(ctx, "n1", "img", "clusterA")
 	p.err = infra.Errorf(infra.ReasonReservedByOther, "n2", "held")
-	c.Reserve(ctx, "n2", "clusterA")
+	c.Reserve(ctx, "n2", "clusterA", 0)
 	ls := audit.lines()
 	if len(ls) != 3 {
 		t.Fatalf("audit = %v (reads are not audited)", ls)
@@ -292,5 +311,64 @@ func TestLoadTokensSkipsCommentsAndRefusesAWorldReadableFile(t *testing.T) {
 	os.Chmod(f, 0o644)
 	if _, err := LoadTokens(f); err == nil {
 		t.Fatal("a world-readable token file was accepted")
+	}
+}
+
+// A controller renews its reservation with a time limit, and drives the worker
+// lifecycle (remove, add, resume) as asynchronous operations.
+func TestReservationLimitAndLifecycleOperationsRoundTrip(t *testing.T) {
+	p, c, _, ts := setup(t)
+	ctx := context.Background()
+	if _, err := c.Reserve(ctx, "n1", "A", 90*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if op, err := c.Remove(ctx, "n1", "A"); err != nil || op.ID != "op-3" || op.Kind != "remove" {
+		t.Fatalf("remove: %+v %v", op, err)
+	}
+	if op, err := c.Add(ctx, "n1", "rocky9-k8s", "A"); err != nil || op.ID != "op-4" || op.Image != "rocky9-k8s" {
+		t.Fatalf("add: %+v %v", op, err)
+	}
+	if op, err := c.Resume(ctx, "n1", "A"); err != nil || op.ID != "op-5" {
+		t.Fatalf("resume: %+v %v", op, err)
+	}
+	want := []string{"reserve n1 A ttl=1m30s ", "remove n1 A ", "add n1 rocky9-k8s A ", "resume n1 A "}
+	for i, w := range want {
+		if i >= len(p.calls) || !strings.HasPrefix(p.calls[i], w) {
+			t.Fatalf("calls = %q\nwant prefixes %q", p.calls, want)
+		}
+	}
+	for _, path := range []string{"remove", "add", "resume"} {
+		req, _ := http.NewRequest("POST", ts.URL+"/v1/nodes/n1/"+path, strings.NewReader(`{"owner":"A"}`))
+		req.Header.Set("Authorization", "Bearer s3cret")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 202 || !strings.HasPrefix(resp.Header.Get("Location"), "/v1/operations/op-") {
+			t.Errorf("%s: status %d location %q", path, resp.StatusCode, resp.Header.Get("Location"))
+		}
+	}
+}
+
+// Bootstrap data travels in the provision request; a request without it stays a plain
+// provision.
+func TestProvisionCarriesBootstrapData(t *testing.T) {
+	p, c, audit, _ := setup(t)
+	ctx := context.Background()
+	if op, err := c.ProvisionWithBootstrap(ctx, "n1", "img", "A", []byte("#cloud-config\nruncmd: [k]\n")); err != nil || op.ID != "op-6" {
+		t.Fatalf("provision: %+v %v", op, err)
+	}
+	if _, err := c.Provision(ctx, "n1", "img", "A"); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.calls) != 2 || !strings.HasPrefix(p.calls[0], "provision n1 img A bootstrap=#cloud-config\nruncmd: [k]\n principal=") ||
+		strings.Contains(p.calls[1], "bootstrap=") {
+		t.Fatalf("calls = %q", p.calls)
+	}
+	for _, l := range audit.lines() {
+		if strings.Contains(fmt.Sprint(l), "cloud-config") {
+			t.Fatalf("bootstrap data in the audit log: %v", l)
+		}
 	}
 }

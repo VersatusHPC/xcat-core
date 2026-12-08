@@ -28,6 +28,21 @@ type Reservation struct {
 	Owner     string    `json:"owner"`
 	Principal string    `json:"principal"`
 	Since     time.Time `json:"since"`
+	// Expires is nil for a reservation without a time limit. An expired reservation
+	// still names its owner, but another owner can take the node.
+	Expires *time.Time `json:"expires,omitempty"`
+}
+
+// Expired reports whether r has a time limit that has passed at now.
+func (r Reservation) Expired(now time.Time) bool {
+	return r.Expires != nil && !now.Before(*r.Expires)
+}
+
+func (s *Store) now() time.Time {
+	if s.Now != nil {
+		return s.Now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 // Store keeps reservations under Dir. Dir must be on a local filesystem: the shared
@@ -79,9 +94,9 @@ func read(p string) (*Reservation, error) {
 	return &r, nil
 }
 
-// Reserve gives node to owner. A second call by the same owner succeeds and returns the
-// existing reservation with created=false.
-func (s *Store) Reserve(node, owner, principal string) (Reservation, bool, error) {
+// Reserve gives node to owner for ttl, or without a time limit when ttl is 0. A second
+// call by the same owner renews the time limit and returns created=false.
+func (s *Store) Reserve(node, owner, principal string, ttl time.Duration) (Reservation, bool, error) {
 	p, err := s.path(node)
 	if err != nil {
 		return Reservation{}, false, err
@@ -96,29 +111,32 @@ func (s *Store) Reserve(node, owner, principal string) (Reservation, bool, error
 		if err != nil {
 			return err
 		}
-		if cur != nil {
+		now := s.now()
+		switch {
+		case cur == nil, cur.Owner != owner && cur.Expired(now):
+			res = Reservation{Node: node, Owner: owner, Principal: principal, Since: now}
+			created = true
+		case cur.Owner != owner:
 			res = *cur
-			if cur.Owner != owner {
-				return fmt.Errorf("%w: %s holds %s since %s", ErrReservedByOther, cur.Owner, node, cur.Since.Format(time.RFC3339))
-			}
-			return nil
+			return fmt.Errorf("%w: %s holds %s since %s", ErrReservedByOther, cur.Owner, node, cur.Since.Format(time.RFC3339))
+		default:
+			res = *cur // renewal: keep Since and Principal
 		}
-		now := time.Now
-		if s.Now != nil {
-			now = s.Now
+		res.Expires = nil
+		if ttl > 0 {
+			e := now.Add(ttl)
+			res.Expires = &e
 		}
-		res = Reservation{Node: node, Owner: owner, Principal: principal, Since: now().UTC()}
 		b, _ := json.Marshal(res)
 		tmp := p + ".tmp"
 		if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
 			return err
 		}
-		if err := os.Rename(tmp, p); err != nil {
-			return err
-		}
-		created = true
-		return nil
+		return os.Rename(tmp, p)
 	})
+	if err != nil && !errors.Is(err, ErrReservedByOther) {
+		created = false
+	}
 	return res, created, err
 }
 
@@ -173,4 +191,13 @@ func (s *Store) List() ([]Reservation, error) {
 		}
 	}
 	return rs, nil
+}
+
+// Holder returns the owner of an unexpired reservation of node, or "".
+func (s *Store) Holder(node string) (string, error) {
+	r, err := s.Get(node)
+	if r == nil || err != nil || r.Expired(s.now()) {
+		return "", err
+	}
+	return r.Owner, nil
 }

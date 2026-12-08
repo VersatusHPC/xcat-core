@@ -266,6 +266,28 @@ func (m *Manager) admit(kind Kind, node string, force bool) (*Journal, error) {
 		return nil, err
 	}
 	var busy []string
+	var records []Record
+	if m.Coord != nil {
+		if records, err = m.Coord.List(context.Background()); err != nil {
+			return nil, fmt.Errorf("read maintenance records: %w", err)
+		}
+	}
+	for _, r := range records {
+		if r.Host == m.Host {
+			continue // this host's journals below are the authority for its own records
+		}
+		if r.Node == node {
+			state := "running"
+			if r.Parked {
+				state = "parked"
+			}
+			return nil, fmt.Errorf("%w: %s is in maintenance (%s, %s) by management node %s; run xcat-k8s there",
+				ErrBusy, node, r.Kind, state, r.Host)
+		}
+		if !r.Parked {
+			busy = append(busy, r.Node+" ("+string(r.Kind)+" on "+r.Host+")")
+		}
+	}
 	for _, o := range all {
 		if o.Node == node {
 			if o.Parked && (kind == PowerOn || kind == Reprovision) {
@@ -276,7 +298,7 @@ func (m *Manager) admit(kind Kind, node string, force bool) (*Journal, error) {
 				j := &Journal{Kind: kind, Node: node, Steps: steps, PID: m.PID, Force: force,
 					BootID: o.BootID, Started: time.Now().UTC()}
 				m.logf("%s: %s takes over from the parked %s", node, kind, o.Kind)
-				return j, m.save(j)
+				return j, m.record(j)
 			}
 			switch {
 			case o.Parked:
@@ -300,7 +322,23 @@ func (m *Manager) admit(kind Kind, node string, force bool) (*Journal, error) {
 		return nil, fmt.Errorf("%w: %s; at most %d at a time", ErrConflict, strings.Join(busy, ", "), max)
 	}
 	j := &Journal{Kind: kind, Node: node, Steps: plans[kind], PID: m.PID, Force: force, Started: time.Now().UTC()}
-	return j, m.save(j)
+	return j, m.record(j)
+}
+
+// record saves a new journal and publishes it to the coordinator. A journal that cannot
+// be published is removed, so that no operation runs unseen by other management nodes.
+func (m *Manager) record(j *Journal) error {
+	if err := m.save(j); err != nil {
+		return err
+	}
+	if m.Coord == nil {
+		return nil
+	}
+	if err := m.Coord.Put(context.Background(), Record{Node: j.Node, Kind: j.Kind, Host: m.Host, Parked: j.Parked}); err != nil {
+		os.Remove(m.path(j.Node))
+		return fmt.Errorf("publish maintenance record: %w", err)
+	}
+	return nil
 }
 
 // execute runs the remaining steps of j. A failure before any destructive step rolls back:
@@ -314,7 +352,7 @@ func (m *Manager) execute(ctx context.Context, j *Journal) error {
 			j.Parked = true
 			j.Next++
 			m.logf("%s: parked (cordoned, out of service); continue with poweron or reprovision", j.Node)
-			return m.save(j)
+			return m.record(j)
 		}
 		m.logf("%s: step %s", j.Node, step)
 		err := m.step(ctx, j, step)
@@ -501,12 +539,14 @@ func (m *Manager) getNode(ctx context.Context, n string) (health.NodeState, erro
 // kubectl runs kubectl on a control-plane node. It tries the next control plane only when
 // the API cannot be reached, never after kubectl itself has answered.
 func (m *Manager) kubectl(ctx context.Context, args ...string) ([]byte, error) {
+	return m.kubectlArgv(ctx, append([]string{"kubectl"}, quoteAll(args)...))
+}
+
+// kubectlArgv runs the already quoted remote command on the first reachable control plane.
+func (m *Manager) kubectlArgv(ctx context.Context, remote []string) ([]byte, error) {
 	var lastErr error
 	for i, cp := range m.cps {
-		argv := []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=10", cp, "kubectl"}
-		for _, a := range args {
-			argv = append(argv, shellQuote(a))
-		}
+		argv := append([]string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=10", cp}, remote...)
 		out, err := m.Exec.Run(ctx, "", "ssh", argv...)
 		if err == nil || !unreachable(err) || ctx.Err() != nil {
 			if i > 0 {
@@ -518,6 +558,46 @@ func (m *Manager) kubectl(ctx context.Context, args ...string) ([]byte, error) {
 		lastErr = err
 	}
 	return nil, lastErr
+}
+
+// KubectlStdin runs kubectl on a control plane like kubectl, with stdin as its standard
+// input. ssh runs the remote command through a shell, so the data goes in a quoted printf.
+func (m *Manager) KubectlStdin(ctx context.Context, stdin string, args ...string) ([]byte, error) {
+	if len(m.cps) == 0 {
+		if err := m.loadControlPlanes(ctx); err != nil {
+			return nil, err
+		}
+	}
+	if stdin == "" {
+		return m.kubectl(ctx, args...)
+	}
+	pipe := []string{"printf", "%s", shellQuote(stdin), "|", "kubectl"}
+	return m.kubectlArgv(ctx, append(pipe, quoteAll(args)...))
+}
+
+func quoteAll(args []string) []string {
+	q := make([]string, len(args))
+	for i, a := range args {
+		q[i] = shellQuote(a)
+	}
+	return q
+}
+
+// loadControlPlanes reads the control-plane nodes when no target node was loaded.
+func (m *Manager) loadControlPlanes(ctx context.Context) error {
+	ns, err := m.Nodes.ListNodes(ctx, m.CPGroup)
+	if err != nil {
+		return err
+	}
+	for _, n := range ns {
+		if n.InGroup(m.CPGroup) {
+			m.cps = append(m.cps, n.Name)
+		}
+	}
+	if len(m.cps) == 0 {
+		return fmt.Errorf("no control-plane node in xCAT group %s", m.CPGroup)
+	}
+	return nil
 }
 
 // unreachable reports whether kubectl did not reach the API. LocalExec prefixes every
@@ -644,7 +724,12 @@ func (m *Manager) save(j *Journal) error {
 func (m *Manager) remove(node string) error {
 	err := os.Remove(m.path(node))
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		err = nil
+	}
+	if err == nil && m.Coord != nil {
+		if derr := m.Coord.Drop(context.Background(), node); derr != nil {
+			return fmt.Errorf("drop maintenance record of %s: %w", node, derr)
+		}
 	}
 	return err
 }
@@ -652,6 +737,9 @@ func (m *Manager) remove(node string) error {
 // lock takes the admission lock with mkdir, which is atomic on every filesystem. A lock
 // whose owner is gone is removed.
 func (m *Manager) lock() (func(), error) {
+	if m.Coord != nil {
+		return m.Coord.Lock(context.Background())
+	}
 	if err := os.MkdirAll(m.StateDir, 0o755); err != nil {
 		return nil, err
 	}

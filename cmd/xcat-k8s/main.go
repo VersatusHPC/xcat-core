@@ -33,6 +33,7 @@ import (
 
 	"github.com/VersatusHPC/xcat-k8s/guard"
 	"github.com/VersatusHPC/xcat-k8s/inventory"
+	"github.com/VersatusHPC/xcat-k8s/lease"
 	"github.com/VersatusHPC/xcat-k8s/lifecycle"
 	"github.com/VersatusHPC/xcat-k8s/workflow"
 	"github.com/VersatusHPC/xcat-k8s/xcat"
@@ -56,6 +57,7 @@ type opts struct {
 	node        string
 	xcatUser    string
 	xcatHome    string
+	localLock   bool
 }
 
 func main() {
@@ -83,6 +85,7 @@ func main() {
 	fs.StringVar(&o.stateDir, "state-dir", "/var/lib/xcat-k8s", "lifecycle: journal and lock directory")
 	fs.IntVar(&o.maxActive, "max-active", 1, "lifecycle: nodes in maintenance at one time")
 	fs.StringVar(&o.xcatUser, "xcat-user", "xcat-k8s", "local user and xCAT identity that runs nodeset and rpower; empty runs them as the caller")
+	fs.BoolVar(&o.localLock, "local-lock", false, "lifecycle: keep the admission lock and records on this host instead of in Kubernetes Leases (emergency use when the API is down)")
 	fs.StringVar(&o.xcatHome, "xcat-home", "/var/lib/xcat-k8s/client", "guard: home directory of -xcat-user")
 	// Accept flags before and after the node name.
 	args := os.Args[2:]
@@ -178,6 +181,12 @@ func dispatch(ctx context.Context, cmd string, o opts) error {
 		DrainTimeout:   o.drain, Tries: o.tries, Interval: o.interval, MaxActive: o.maxActive,
 		PID: os.Getpid(), Log: os.Stdout,
 	}
+	if !o.localLock {
+		host, _ := os.Hostname()
+		m.Host = host
+		m.Coord = &lease.Coordinator{Store: lease.KubectlStore{Run: m.KubectlStdin, Namespace: lease.Namespace},
+			Host: host, ID: fmt.Sprintf("%s/%d", host, os.Getpid()), TTL: 30 * time.Second, Wait: time.Minute}
+	}
 	needNode := func() error {
 		if o.node == "" {
 			return fmt.Errorf("give the node name")
@@ -220,6 +229,17 @@ func dispatch(ctx context.Context, cmd string, o opts) error {
 				next = j.Steps[j.Next]
 			}
 			fmt.Printf("%s\t%s\t%s\tnext=%s\tpid=%d\tstarted=%s\n", j.Node, j.Kind, state, next, j.PID, j.Started.Format(time.RFC3339))
+		}
+		if m.Coord != nil {
+			rs, err := m.Coord.List(ctx)
+			if err != nil {
+				return err
+			}
+			for _, r := range rs {
+				if r.Host != m.Host {
+					fmt.Printf("%s\t%s\tremote\thost=%s\tparked=%v\n", r.Node, r.Kind, r.Host, r.Parked)
+				}
+			}
 		}
 		return nil
 	case "inventory":

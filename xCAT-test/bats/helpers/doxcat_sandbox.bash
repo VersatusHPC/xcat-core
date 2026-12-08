@@ -17,7 +17,7 @@ setup_doxcat()
         timeout env ls mkdir touch readlink basename sleep chmod || return
     mv "$fixture/bin/sleep" "$fixture/real/sleep"
     printf '#!/bin/sh\nexit 0\n' >"$fixture/bin/quiet"
-    for utility in sleep rpcbind rpc.statd ssh-keygen lldpad chronyd; do
+    for utility in sleep rpcbind rpc.statd ssh-keygen lldpad chronyd hostname; do
         cp "$fixture/bin/quiet" "$fixture/bin/$utility"
     done
     cp "$fixture/bin/quiet" "$fixture/bin/sshd"

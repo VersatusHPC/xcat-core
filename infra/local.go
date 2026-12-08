@@ -286,6 +286,9 @@ func (l *Local) Provision(ctx context.Context, id, image, owner string) (Operati
 		return Operation{}, err
 	}
 	if l.role(n) == RoleWorker {
+		if err := l.interrupted(id); err != nil {
+			return Operation{}, err
+		}
 		return l.submit(ctx, id, "provision", image, owner, l.lifecycleRun(lifecycle.Reprovision, image, owner))
 	}
 	return l.submit(ctx, id, "provision", image, owner, func(ctx context.Context, op *Operation, log io.Writer) error {
@@ -308,6 +311,9 @@ func (l *Local) SetPower(ctx context.Context, id string, s PowerState, owner str
 	}
 	kind := "power-" + string(s)
 	if l.role(n) == RoleWorker {
+		if err := l.interrupted(id); err != nil {
+			return Operation{}, err
+		}
 		return l.submit(ctx, id, kind, "", owner, l.lifecycleRun(powerKinds[s], "", owner))
 	}
 	return l.submit(ctx, id, kind, "", owner, func(ctx context.Context, op *Operation, log io.Writer) error {
@@ -566,6 +572,9 @@ func (l *Local) Remove(ctx context.Context, id, owner string) (Operation, error)
 	if l.role(n) != RoleWorker {
 		return Operation{}, Errorf(ReasonInvalid, id, "not in group %s; only a worker can be removed", l.WorkerGroup)
 	}
+	if err := l.interrupted(id); err != nil {
+		return Operation{}, err
+	}
 	run := l.lifecycleRun(lifecycle.Remove, "", owner)
 	return l.submit(ctx, id, "remove", "", owner, func(ctx context.Context, op *Operation, log io.Writer) error {
 		if err := run(ctx, op, log); err != nil {
@@ -603,6 +612,40 @@ func (l *Local) setGroup(ctx context.Context, op *Operation, flag string) error 
 	return nil
 }
 
+// journal returns the lifecycle journal of node on this management node, or nil.
+func (l *Local) journal(id string) (*lifecycle.Journal, error) {
+	js, err := l.NewManager(io.Discard).List()
+	if err != nil {
+		return nil, Errorf(ReasonInternal, id, "%v", err)
+	}
+	for i := range js {
+		if js[i].Node == id {
+			return &js[i], nil
+		}
+	}
+	return nil, nil
+}
+
+// interrupted refuses a new lifecycle operation on a worker whose earlier one stopped.
+// lifecycle refuses it too, but only after the API answered 202.
+func (l *Local) interrupted(id string) error {
+	l.mu.Lock()
+	running := l.active[id] != ""
+	l.mu.Unlock()
+	if running {
+		return nil // submit answers Busy with the running operation
+	}
+	j, err := l.journal(id)
+	if err != nil || j == nil || j.Parked {
+		return err
+	}
+	step := "?"
+	if j.Next < len(j.Steps) {
+		step = j.Steps[j.Next]
+	}
+	return Errorf(ReasonBusy, id, "%s stopped at step %s; resume the node (POST /v1/nodes/%s/resume)", j.Kind, step, id)
+}
+
 // Resume continues an interrupted lifecycle operation on a worker from its first
 // unfinished step. The lifecycle journal on this management node must exist.
 func (l *Local) Resume(ctx context.Context, id, owner string) (Operation, error) {
@@ -613,15 +656,9 @@ func (l *Local) Resume(ctx context.Context, id, owner string) (Operation, error)
 	if l.role(n) != RoleWorker {
 		return Operation{}, Errorf(ReasonInvalid, id, "not a worker; nothing to resume")
 	}
-	js, err := l.NewManager(io.Discard).List()
+	j, err := l.journal(id)
 	if err != nil {
-		return Operation{}, Errorf(ReasonInternal, id, "%v", err)
-	}
-	var j *lifecycle.Journal
-	for i := range js {
-		if js[i].Node == id {
-			j = &js[i]
-		}
+		return Operation{}, err
 	}
 	switch {
 	case j == nil:

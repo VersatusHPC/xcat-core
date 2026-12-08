@@ -638,7 +638,64 @@ func (l *Local) Resume(ctx context.Context, id, owner string) (Operation, error)
 	})
 }
 
-// ProvisionWithBootstrap installs a pool node and runs bootstrap on it with cloud-init.
+// ProvisionWithBootstrap installs a pool node, then gives bootstrap to cloud-init on the
+// node as a NoCloud seed and runs cloud-init. The data stays in memory: the operation
+// record does not keep it, so an interrupted operation cannot be resumed.
 func (l *Local) ProvisionWithBootstrap(ctx context.Context, id, image, owner string, bootstrap []byte) (Operation, error) {
-	return Operation{}, Errorf(ReasonInternal, id, "not implemented")
+	if image == "" {
+		return Operation{}, Errorf(ReasonInvalid, id, "image is empty")
+	}
+	n, err := l.owned(ctx, id, owner)
+	if err != nil {
+		return Operation{}, err
+	}
+	if l.role(n) != "" {
+		return Operation{}, Errorf(ReasonInvalid, id, "bootstrap data is for pool nodes; %s is a Kubernetes node", id)
+	}
+	return l.submit(ctx, id, "provision", image, owner, func(ctx context.Context, op *Operation, log io.Writer) error {
+		if err := l.install(ctx, op, image, log); err != nil {
+			return err
+		}
+		return l.bootstrap(ctx, op, bootstrap)
+	})
+}
+
+const nocloudSeed = "/var/lib/cloud/seed/nocloud"
+
+// bootstrap copies data to the node with scp, from a 0600 file, so that it never
+// appears in a command line on the management node.
+func (l *Local) bootstrap(ctx context.Context, op *Operation, data []byte) error {
+	id := op.Node
+	l.step(op, "bootstrap")
+	f, err := os.CreateTemp(l.StateDir, "bootstrap-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	opts := []string{"-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no"}
+	ssh := func(cmd string) error {
+		_, err := l.Exec.Run(ctx, "", "ssh", append(opts, id, cmd)...)
+		return err
+	}
+	if err := ssh("mkdir -m 700 -p " + nocloudSeed); err != nil {
+		return fmt.Errorf("bootstrap %s: %w", id, err)
+	}
+	if _, err := l.Exec.Run(ctx, "", "scp", append(opts, f.Name(), id+":"+nocloudSeed+"/user-data")...); err != nil {
+		return fmt.Errorf("bootstrap %s: copy: %w", id, err)
+	}
+	// A new instance-id makes cloud-init treat the seed as a new instance.
+	run := fmt.Sprintf("printf '%%s\\n' 'instance-id: %s-%s' 'local-hostname: %s' > %s/meta-data"+
+		" && cloud-init clean --logs && cloud-init init --local && cloud-init init"+
+		" && cloud-init modules --mode=config && cloud-init modules --mode=final", id, op.ID, id, nocloudSeed)
+	if err := ssh(run); err != nil {
+		return fmt.Errorf("bootstrap %s: cloud-init: %w", id, err)
+	}
+	return nil
 }

@@ -205,6 +205,8 @@ type ownerBody struct {
 	Owner string `json:"owner"`
 	Image string `json:"image,omitempty"`
 	State string `json:"state,omitempty"`
+	// Bootstrap is cloud-config for cloud-init on a provisioned pool node.
+	Bootstrap []byte `json:"bootstrap,omitempty"`
 	// TTLSeconds limits a reservation; 0 takes the server default.
 	TTLSeconds int64 `json:"ttlSeconds,omitempty"`
 }
@@ -248,6 +250,10 @@ func (s *Server) provision(ctx context.Context, r *http.Request, x *exchange) (i
 	}
 	if b.Image == "" {
 		return 0, nil, infra.Errorf(infra.ReasonInvalid, x.node, "image is required")
+	}
+	if len(b.Bootstrap) > 0 {
+		op, err := s.Provider.ProvisionWithBootstrap(ctx, x.node, b.Image, b.Owner, b.Bootstrap)
+		return http.StatusAccepted, op, err
 	}
 	op, err := s.Provider.Provision(ctx, x.node, b.Image, b.Owner)
 	return http.StatusAccepted, op, err
@@ -465,5 +471,6 @@ func (c *Client) Resume(ctx context.Context, id, owner string) (infra.Operation,
 }
 
 func (c *Client) ProvisionWithBootstrap(ctx context.Context, id, image, owner string, bootstrap []byte) (infra.Operation, error) {
-	return infra.Operation{}, infra.Errorf(infra.ReasonInternal, id, "not implemented")
+	var op infra.Operation
+	return op, c.do(ctx, "POST", "/v1/nodes/"+esc(id)+"/provision", ownerBody{Owner: owner, Image: image, Bootstrap: bootstrap}, &op)
 }

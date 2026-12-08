@@ -9,9 +9,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/VersatusHPC/xcat-k8s/api"
 	"github.com/VersatusHPC/xcat-k8s/infra"
 	"github.com/VersatusHPC/xcat-k8s/reserve"
 )
+
+// The controller drives the infrastructure API through its HTTPS client.
+var _ Infra = (*api.Client)(nil)
 
 // fakeInfra keeps reservations and operations like infra.Local does, in memory.
 type fakeInfra struct {

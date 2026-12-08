@@ -88,6 +88,23 @@ type Journal struct {
 	Started time.Time `json:"started"`
 }
 
+// Record says that a node is in maintenance, where every management node can read it.
+type Record struct {
+	Node   string
+	Kind   Kind
+	Host   string // the management node that runs the operation
+	Parked bool
+}
+
+// Coordinator holds the admission lock and the maintenance records outside this host, so
+// that two management nodes cannot admit conflicting operations.
+type Coordinator interface {
+	Lock(ctx context.Context) (unlock func(), err error)
+	List(ctx context.Context) ([]Record, error)
+	Put(ctx context.Context, r Record) error
+	Drop(ctx context.Context, node string) error
+}
+
 // Options change how one operation runs.
 type Options struct {
 	Force bool // continue past a Kubernetes check that fails (emergency override)
@@ -114,6 +131,8 @@ type Manager struct {
 	PID            int
 	Alive          func(pid int) bool
 	Log            io.Writer
+	Coord          Coordinator // nil keeps the lock and the records on this host only
+	Host           string      // name of this management node in Coord records
 
 	cps    []string
 	target xcat.Node

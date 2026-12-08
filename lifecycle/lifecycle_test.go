@@ -616,3 +616,111 @@ func TestCancelStopsTheWaitAtOnce(t *testing.T) {
 		t.Fatalf("wait-ready: err = %v after %v", err, time.Since(start))
 	}
 }
+
+// memCoord is a Coordinator shared by several Managers, as the Kubernetes API is shared by
+// several management nodes.
+type memCoord struct {
+	locks   int
+	records map[string]Record
+	puts    []Record
+}
+
+func newCoord() *memCoord { return &memCoord{records: map[string]Record{}} }
+
+func (c *memCoord) Lock(context.Context) (func(), error) { c.locks++; return func() {}, nil }
+func (c *memCoord) List(context.Context) ([]Record, error) {
+	var rs []Record
+	for _, r := range c.records {
+		rs = append(rs, r)
+	}
+	return rs, nil
+}
+func (c *memCoord) Put(_ context.Context, r Record) error {
+	c.records[r.Node] = r
+	c.puts = append(c.puts, r)
+	return nil
+}
+func (c *memCoord) Drop(_ context.Context, node string) error { delete(c.records, node); return nil }
+
+// Two management nodes keep their journals in different state directories; only the
+// coordinator is shared.
+func TestOperationOnAnotherManagementNodeConflicts(t *testing.T) {
+	c := newCoord()
+	f1 := (&fakeExec{}).on("kubectl get node", nodeJSON("w1", true, "a"), nil)
+	m1 := manager(t, f1)
+	m1.Coord, m1.Host = c, "mn1"
+	if _, err := m1.admit(Reboot, "w1", false); err != nil {
+		t.Fatal(err)
+	}
+	f2 := (&fakeExec{}).on("kubectl get node", nodeJSON("w2", true, "a"), nil)
+	m2 := manager(t, f2)
+	m2.Coord, m2.Host, m2.PID = c, "mn2", 9999
+	err := m2.Run(context.Background(), Reboot, "w2", Options{})
+	if !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "w1") {
+		t.Fatalf("other node: err = %v, want ErrConflict naming w1", err)
+	}
+	err = m2.Run(context.Background(), Reboot, "w1", Options{})
+	if !errors.Is(err, ErrBusy) || !strings.Contains(err.Error(), "mn1") {
+		t.Fatalf("same node: err = %v, want ErrBusy naming mn1", err)
+	}
+	f2.never(t, "kubectl cordon", "rpower")
+}
+
+func TestOperationRecordsMaintenanceAndDropsItWhenDone(t *testing.T) {
+	c := newCoord()
+	f := (&fakeExec{}).seq("kubectl get node w1", nodeJSON("w1", true, "a"), nodeJSON("w1", true, "b"))
+	m := manager(t, f)
+	m.Coord, m.Host = c, "mn1"
+	if err := m.Run(context.Background(), Reboot, "w1", Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.puts) == 0 || c.puts[0] != (Record{Node: "w1", Kind: Reboot, Host: "mn1"}) {
+		t.Fatalf("puts = %+v", c.puts)
+	}
+	if len(c.records) != 0 {
+		t.Fatalf("records left after the operation: %+v", c.records)
+	}
+	if c.locks == 0 {
+		t.Fatal("admission did not take the coordinator's lock")
+	}
+	if _, err := os.Stat(filepath.Join(m.StateDir, "admit.lock.d")); err == nil {
+		t.Fatal("the local lock directory is still used")
+	}
+}
+
+func TestRolledBackOperationDropsItsRecord(t *testing.T) {
+	c := newCoord()
+	f := (&fakeExec{}).
+		on("kubectl get node w1", nodeJSON("w1", true, "a"), nil).
+		on("kubectl drain w1", "", errors.New("Cannot evict pod"))
+	m := manager(t, f)
+	m.Coord, m.Host = c, "mn1"
+	if err := m.Run(context.Background(), Reboot, "w1", Options{}); !errors.Is(err, ErrUnsafe) {
+		t.Fatalf("err = %v", err)
+	}
+	if len(c.records) != 0 {
+		t.Fatalf("records left after rollback: %+v", c.records)
+	}
+}
+
+func TestParkedRecordIsVisibleAndDoesNotCountAsActive(t *testing.T) {
+	c := newCoord()
+	f1 := (&fakeExec{}).on("kubectl get node w1", nodeJSON("w1", true, "a"), nil)
+	m1 := manager(t, f1)
+	m1.Coord, m1.Host = c, "mn1"
+	if err := m1.Run(context.Background(), PowerOff, "w1", Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if r := c.records["w1"]; !r.Parked || r.Kind != PowerOff {
+		t.Fatalf("record = %+v, want parked poweroff", r)
+	}
+	f2 := (&fakeExec{}).seq("kubectl get node w2", nodeJSON("w2", true, "a"), nodeJSON("w2", true, "b"))
+	m2 := manager(t, f2)
+	m2.Coord, m2.Host, m2.PID = c, "mn2", 9999
+	if err := m2.Run(context.Background(), Reboot, "w2", Options{}); err != nil {
+		t.Fatalf("a parked node on another MN blocked a reboot: %v", err)
+	}
+	if err := m2.Run(context.Background(), PowerOn, "w1", Options{}); !errors.Is(err, ErrBusy) || !strings.Contains(err.Error(), "mn1") {
+		t.Fatalf("poweron of a node parked by mn1 from mn2: err = %v", err)
+	}
+}

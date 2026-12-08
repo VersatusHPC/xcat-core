@@ -7,6 +7,8 @@ package capx
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/VersatusHPC/xcat-k8s/infra"
@@ -89,7 +91,215 @@ func Owner(m *Machine) string {
 // ProviderID is the Cluster API providerID of an xCAT node.
 func ProviderID(node string) string { return "xcat:///" + node }
 
-// Reconcile moves m one step towards its desired state and updates m.Status.
+func (r *Reconciler) wait() Result { return Result{RequeueAfter: r.Poll} }
+
+// renewal is the requeue of a machine that only has to keep its reservation.
+func (r *Reconciler) renewal() Result {
+	if r.TTL <= 0 {
+		return Result{}
+	}
+	return Result{RequeueAfter: r.TTL / 3}
+}
+
+func reasonIs(err error, reasons ...string) bool {
+	var e *infra.Error
+	if !errors.As(err, &e) {
+		return false
+	}
+	for _, x := range reasons {
+		if e.Reason == x {
+			return true
+		}
+	}
+	return false
+}
+
+func fail(m *Machine, reason, format string, a ...any) {
+	m.Status.Phase, m.Status.Ready = PhaseFailed, false
+	m.Status.FailureReason, m.Status.FailureMessage = reason, fmt.Sprintf(format, a...)
+}
+
+// Reconcile moves m one step towards its desired state and updates m.Status. It is
+// safe to call again after any error or restart: the reservation owner and the
+// operations of the node are read back from the infrastructure API.
 func (r *Reconciler) Reconcile(ctx context.Context, m *Machine) (Result, error) {
-	return Result{}, nil
+	if m.Deleting {
+		return r.delete(ctx, m)
+	}
+	owner := Owner(m)
+	if m.Status.Node == "" {
+		node, err := r.held(ctx, owner)
+		if err != nil {
+			return Result{}, err
+		}
+		if node == "" {
+			if node, err = r.take(ctx, m, owner); err != nil {
+				return Result{}, err
+			}
+		}
+		if node == "" {
+			m.Status.Phase = PhasePending
+			return r.wait(), nil
+		}
+		m.Status.Node = node
+	}
+	if _, err := r.Infra.Reserve(ctx, m.Status.Node, owner, r.TTL); err != nil {
+		if reasonIs(err, infra.ReasonReservedByOther) {
+			fail(m, "ReservationLost", "%v", err)
+			return Result{}, nil
+		}
+		return Result{}, err
+	}
+	if m.Status.Ready {
+		return r.renewal(), nil
+	}
+	if m.Status.Operation == "" {
+		// A provision started before a lost status write is still this machine's, and
+		// a failed one keeps the machine failed instead of installing again.
+		ops, err := r.Infra.ListOperations(ctx, m.Status.Node)
+		if err != nil {
+			return Result{}, err
+		}
+		for _, op := range ops {
+			if op.Owner == owner && op.Kind == "provision" {
+				m.Status.Operation = op.ID
+			}
+		}
+	}
+	if m.Status.Operation != "" {
+		return r.follow(ctx, m)
+	}
+	if m.Bootstrap == nil {
+		m.Status.Phase = PhaseWaiting
+		return r.wait(), nil
+	}
+	op, err := r.Infra.ProvisionWithBootstrap(ctx, m.Status.Node, m.Image, owner, m.Bootstrap)
+	if err != nil {
+		return Result{}, err
+	}
+	m.Status.Operation, m.Status.Phase = op.ID, PhaseProvisioning
+	return r.wait(), nil
+}
+
+// follow reads the provision operation of m.
+func (r *Reconciler) follow(ctx context.Context, m *Machine) (Result, error) {
+	op, err := r.Infra.GetOperation(ctx, m.Status.Operation)
+	if err != nil {
+		return Result{}, err
+	}
+	switch op.State {
+	case infra.Succeeded:
+		ns, err := r.Infra.ListNodes(ctx, infra.Filter{})
+		if err != nil {
+			return Result{}, err
+		}
+		m.Status.Addresses = nil
+		for _, n := range ns {
+			if n.ID == m.Status.Node && n.IP != "" {
+				m.Status.Addresses = []string{n.IP}
+			}
+		}
+		m.Status.ProviderID = ProviderID(m.Status.Node)
+		m.Status.Operation, m.Status.Phase, m.Status.Ready = "", PhaseProvisioned, true
+		return r.renewal(), nil
+	case infra.Failed, infra.Interrupted:
+		msg := op.State
+		if op.Error != nil {
+			msg = op.Error.Message
+		}
+		m.Status.Operation = ""
+		fail(m, "ProvisionFailed", "operation %s on %s: %s", op.ID, m.Status.Node, msg)
+		return Result{}, nil
+	}
+	m.Status.Phase = PhaseProvisioning
+	return r.wait(), nil
+}
+
+// held returns the node that owner already holds, or "".
+func (r *Reconciler) held(ctx context.Context, owner string) (string, error) {
+	ns, err := r.Infra.ListNodes(ctx, infra.Filter{})
+	if err != nil {
+		return "", err
+	}
+	for _, n := range ns {
+		if n.Reservation != nil && n.Reservation.Owner == owner {
+			return n.ID, nil
+		}
+	}
+	return "", nil
+}
+
+// take reserves the first available node in the groups of m. A node that another
+// owner reserved after the list is skipped.
+func (r *Reconciler) take(ctx context.Context, m *Machine, owner string) (string, error) {
+	ns, err := r.Infra.ListNodes(ctx, infra.Filter{Groups: m.Groups, Available: true})
+	if err != nil {
+		return "", err
+	}
+	for _, n := range ns {
+		_, err := r.Infra.Reserve(ctx, n.ID, owner, r.TTL)
+		switch {
+		case err == nil:
+			return n.ID, nil
+		case reasonIs(err, infra.ReasonReservedByOther, infra.ReasonBusy):
+			continue
+		default:
+			return "", err
+		}
+	}
+	return "", nil
+}
+
+// delete applies the cleanup policy and releases the node.
+func (r *Reconciler) delete(ctx context.Context, m *Machine) (Result, error) {
+	owner := Owner(m)
+	if m.Status.Node == "" {
+		node, err := r.held(ctx, owner)
+		if err != nil {
+			return Result{}, err
+		}
+		if node == "" {
+			m.Status = Status{Phase: PhaseDeleted}
+			return Result{Done: true}, nil
+		}
+		m.Status.Node = node
+	}
+	m.Status.Phase, m.Status.Ready = PhaseDeleting, false
+	node := m.Status.Node
+	if _, err := r.Infra.Reserve(ctx, node, owner, r.TTL); err != nil {
+		if reasonIs(err, infra.ReasonReservedByOther) {
+			// Another owner has the node: there is nothing left to give back.
+			m.Status = Status{Phase: PhaseDeleted}
+			return Result{Done: true}, nil
+		}
+		return Result{}, err
+	}
+	poweredOff := m.Cleanup == CleanupRelease
+	ops, err := r.Infra.ListOperations(ctx, node)
+	if err != nil {
+		return Result{}, err
+	}
+	for _, op := range ops {
+		if op.Owner != owner {
+			continue
+		}
+		if !op.Done() {
+			m.Status.Operation = op.ID
+			return r.wait(), nil // never act on a node that is being changed
+		}
+		poweredOff = poweredOff || op.Kind == "power-off" && op.State == infra.Succeeded
+	}
+	if !poweredOff {
+		op, err := r.Infra.SetPower(ctx, node, infra.PowerOff, owner)
+		if err != nil {
+			return Result{}, err
+		}
+		m.Status.Operation = op.ID
+		return r.wait(), nil
+	}
+	if err := r.Infra.Release(ctx, node, owner); err != nil {
+		return Result{}, err
+	}
+	m.Status = Status{Phase: PhaseDeleted}
+	return Result{Done: true}, nil
 }

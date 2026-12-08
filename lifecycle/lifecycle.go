@@ -138,6 +138,7 @@ type Manager struct {
 	Coord          Coordinator                       // nil keeps the lock and the records on this host only
 	Host           string                            // name of this management node in Coord records
 	ReservedBy     func(node string) (string, error) // owner of the node's reservation; nil or "" is free
+	OnStep         func(node, step string)           // called before each step
 
 	cps    []string
 	target xcat.Node

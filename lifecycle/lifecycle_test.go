@@ -771,3 +771,17 @@ func TestReservedNodeRefusesAnotherOwner(t *testing.T) {
 		t.Fatalf("owner: %v", err)
 	}
 }
+
+func TestOnStepReportsEachStep(t *testing.T) {
+	f := (&fakeExec{}).seq("kubectl get node w1", nodeJSON("w1", true, "a"), nodeJSON("w1", true, "b"))
+	m := manager(t, f)
+	var got []string
+	m.OnStep = func(node, step string) { got = append(got, node+":"+step) }
+	if err := m.Run(context.Background(), Reboot, "w1", Options{}); err != nil {
+		t.Fatal(err)
+	}
+	want := "w1:check w1:cordon w1:drain w1:reset w1:wait-ready w1:uncordon"
+	if strings.Join(got, " ") != want {
+		t.Fatalf("steps = %q, want %q", got, want)
+	}
+}

@@ -532,3 +532,15 @@ func TestStatusReportsPowerReservationAndOperation(t *testing.T) {
 		t.Fatalf("status = %+v", st)
 	}
 }
+
+// A consumer polls the operation; it must see the lifecycle step, not only the kind.
+func TestWorkerOperationReportsTheLifecycleStep(t *testing.T) {
+	ev := newEnv(t, "")
+	s := &fakeSeq{mu: &sync.Mutex{}, i: new(int), outs: []string{nodeJSON("w1", true, "a")}}
+	ev.l.NewManager = wrapExec(ev, s)
+	ev.l.Reserve(ev.ctx, "w1", "A")
+	op, _ := ev.l.SetPower(ev.ctx, "w1", PowerOff, "A")
+	if op = ev.wait(t, op.ID); op.Step != "lifecycle poweroff: off" {
+		t.Fatalf("step = %q", op.Step)
+	}
+}

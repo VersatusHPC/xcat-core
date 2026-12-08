@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -192,5 +193,17 @@ func (d *Driver) Validate(ctx context.Context, cp string, expected []string) err
 // XcatPath returns path with root/bin and root/sbin appended when they are missing.
 // root is $XCATROOT, or /opt/xcat when empty.
 func XcatPath(path, root string) string {
-	return path
+	if root == "" {
+		root = "/opt/xcat"
+	}
+	var parts []string
+	if path != "" {
+		parts = strings.Split(path, ":")
+	}
+	for _, d := range []string{root + "/bin", root + "/sbin"} {
+		if !slices.Contains(parts, d) {
+			parts = append(parts, d)
+		}
+	}
+	return strings.Join(parts, ":")
 }

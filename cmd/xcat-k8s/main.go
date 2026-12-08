@@ -25,16 +25,22 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/VersatusHPC/xcat-k8s/api"
 	"github.com/VersatusHPC/xcat-k8s/guard"
+	"github.com/VersatusHPC/xcat-k8s/infra"
 	"github.com/VersatusHPC/xcat-k8s/inventory"
 	"github.com/VersatusHPC/xcat-k8s/lease"
 	"github.com/VersatusHPC/xcat-k8s/lifecycle"
+	"github.com/VersatusHPC/xcat-k8s/reserve"
 	"github.com/VersatusHPC/xcat-k8s/workflow"
 	"github.com/VersatusHPC/xcat-k8s/xcat"
 )
@@ -58,6 +64,12 @@ type opts struct {
 	xcatUser    string
 	xcatHome    string
 	localLock   bool
+	owner       string
+	listen      string
+	tlsCert     string
+	tlsKey      string
+	tokens      string
+	provTries   int
 }
 
 func main() {
@@ -86,6 +98,12 @@ func main() {
 	fs.IntVar(&o.maxActive, "max-active", 1, "lifecycle: nodes in maintenance at one time")
 	fs.StringVar(&o.xcatUser, "xcat-user", "xcat-k8s", "local user and xCAT identity that runs nodeset and rpower; empty runs them as the caller")
 	fs.BoolVar(&o.localLock, "local-lock", false, "lifecycle: keep the admission lock and records on this host instead of in Kubernetes Leases (emergency use when the API is down)")
+	fs.StringVar(&o.owner, "owner", "", "lifecycle: owner of the node's reservation, when it has one")
+	fs.StringVar(&o.listen, "listen", ":8843", "serve: address to listen on")
+	fs.StringVar(&o.tlsCert, "tls-cert", "/etc/xcat/cert/server-cert.pem", "serve: TLS certificate (xcatd's, signed by the xCAT CA)")
+	fs.StringVar(&o.tlsKey, "tls-key", "/etc/xcat/cert/server-key.pem", "serve: TLS key")
+	fs.StringVar(&o.tokens, "tokens", "/etc/xcat-k8s/api-tokens", "serve: file of \"token principal\" lines, mode 0600")
+	fs.IntVar(&o.provTries, "provision-tries", 120, "serve: status polls (-interval apart) before a provision fails")
 	fs.StringVar(&o.xcatHome, "xcat-home", "/var/lib/xcat-k8s/client", "guard: home directory of -xcat-user")
 	// Accept flags before and after the node name.
 	args := os.Args[2:]
@@ -118,6 +136,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "       xcat-k8s {reprovision|reboot|poweroff|poweron|add|remove|fence|resume|abort} [flags] NODE")
 	fmt.Fprintln(os.Stderr, "       xcat-k8s ops [flags]")
 	fmt.Fprintln(os.Stderr, "       xcat-k8s guard {install|status|uninstall} [flags]")
+	fmt.Fprintln(os.Stderr, "       xcat-k8s serve [flags]")
 	os.Exit(2)
 }
 
@@ -173,20 +192,35 @@ func dispatch(ctx context.Context, cmd string, o opts) error {
 		fmt.Printf("cluster healthy: %d nodes Ready (asked %s)\n", len(names), cp)
 		return nil
 	}
-	m := &lifecycle.Manager{
-		Exec: workflow.LocalExec{}, XcatExec: xex, AnsibleExec: workflow.LocalExec{Stream: true}, Nodes: client,
-		CPGroup: o.cfg.ControlPlaneGroup, WorkerGroup: o.cfg.WorkerGroup, StateDir: o.stateDir,
-		KubesprayDir: o.kubespray, Ansible: o.ansible, Inventory: o.out,
-		WriteInventory: func(context.Context) error { return writeInv() },
-		DrainTimeout:   o.drain, Tries: o.tries, Interval: o.interval, MaxActive: o.maxActive,
-		PID: os.Getpid(), Log: os.Stdout,
+	reservations := &reserve.Store{Dir: filepath.Join(o.stateDir, "reservations")}
+	host, _ := os.Hostname()
+	var seq atomic.Int64
+	// newManager returns a lifecycle manager. Each one gets its own lease holder ID, so
+	// two operations of one serve process also exclude each other at admission.
+	newManager := func(log io.Writer) *lifecycle.Manager {
+		m := &lifecycle.Manager{
+			Exec: workflow.LocalExec{}, XcatExec: xex, AnsibleExec: workflow.LocalExec{Stream: true, Out: log}, Nodes: client,
+			CPGroup: o.cfg.ControlPlaneGroup, WorkerGroup: o.cfg.WorkerGroup, StateDir: o.stateDir,
+			KubesprayDir: o.kubespray, Ansible: o.ansible, Inventory: o.out,
+			WriteInventory: func(context.Context) error { return writeInv() },
+			DrainTimeout:   o.drain, Tries: o.tries, Interval: o.interval, MaxActive: o.maxActive,
+			PID: os.Getpid(), Log: log,
+			ReservedBy: func(node string) (string, error) {
+				r, err := reservations.Get(node)
+				if r == nil || err != nil {
+					return "", err
+				}
+				return r.Owner, nil
+			},
+		}
+		if !o.localLock {
+			m.Host = host
+			m.Coord = &lease.Coordinator{Store: lease.KubectlStore{Run: m.KubectlStdin, Namespace: lease.Namespace},
+				Host: host, ID: fmt.Sprintf("%s/%d/%d", host, os.Getpid(), seq.Add(1)), TTL: 30 * time.Second, Wait: time.Minute}
+		}
+		return m
 	}
-	if !o.localLock {
-		host, _ := os.Hostname()
-		m.Host = host
-		m.Coord = &lease.Coordinator{Store: lease.KubectlStore{Run: m.KubectlStdin, Namespace: lease.Namespace},
-			Host: host, ID: fmt.Sprintf("%s/%d", host, os.Getpid()), TTL: 30 * time.Second, Wait: time.Minute}
-	}
+	m := newManager(os.Stdout)
 	needNode := func() error {
 		if o.node == "" {
 			return fmt.Errorf("give the node name")
@@ -196,11 +230,16 @@ func dispatch(ctx context.Context, cmd string, o opts) error {
 	switch cmd {
 	case "guard":
 		return runGuard(ctx, o)
+	case "serve":
+		local := &infra.Local{Nodes: client, XcatExec: xex, Exec: workflow.LocalExec{}, Reservations: reservations,
+			StateDir: filepath.Join(o.stateDir, "api"), CPGroup: o.cfg.ControlPlaneGroup, WorkerGroup: o.cfg.WorkerGroup,
+			NewManager: newManager, Interval: o.interval, Tries: o.provTries}
+		return serve(ctx, o, local)
 	case "reprovision", "reboot", "poweroff", "poweron", "add", "remove", "fence":
 		if err := needNode(); err != nil {
 			return err
 		}
-		return m.Run(ctx, lifecycle.Kind(cmd), o.node, lifecycle.Options{Force: o.force})
+		return m.Run(ctx, lifecycle.Kind(cmd), o.node, lifecycle.Options{Force: o.force, Owner: o.owner})
 	case "resume":
 		if err := needNode(); err != nil {
 			return err
@@ -339,4 +378,38 @@ func runGuard(ctx context.Context, o opts) error {
 		return nil
 	}
 	return fmt.Errorf("guard: unknown action %q", o.node)
+}
+
+func serve(ctx context.Context, o opts, local *infra.Local) error {
+	tokens, err := api.LoadTokens(o.tokens)
+	if err != nil {
+		return err
+	}
+	if len(tokens) == 0 {
+		return fmt.Errorf("%s holds no token", o.tokens)
+	}
+	if err := local.Start(ctx); err != nil {
+		return err
+	}
+	audit, err := os.OpenFile(filepath.Join(local.StateDir, "audit.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	defer audit.Close()
+	srv := &http.Server{Addr: o.listen, Handler: (&api.Server{Provider: local, Tokens: tokens, Audit: audit}).Handler(),
+		ReadHeaderTimeout: 10 * time.Second}
+	errc := make(chan error, 1)
+	go func() { errc <- srv.ListenAndServeTLS(o.tlsCert, o.tlsKey) }()
+	fmt.Printf("serving on %s (%d principals)\n", o.listen, len(tokens))
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+	}
+	// A stop leaves running operations Interrupted; their lifecycle journals stay for resume.
+	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	srv.Shutdown(sctx)
+	local.Wait()
+	return nil
 }

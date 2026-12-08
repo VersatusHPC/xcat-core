@@ -151,9 +151,24 @@ func (m *Manager) Run(ctx context.Context, kind Kind, node string, o Options) er
 	if err := m.load(ctx, node); err != nil {
 		return err
 	}
+	if m.ReservedBy != nil {
+		owner, err := m.ReservedBy(node)
+		if err != nil {
+			return err
+		}
+		if owner != "" && owner != o.Owner {
+			return fmt.Errorf("%w: %s holds %s; give -owner %s", ErrReserved, owner, node, owner)
+		}
+	}
 	j, err := m.admit(kind, node, o.Force)
 	if err != nil {
 		return err
+	}
+	if o.Image != "" {
+		j.Image = o.Image
+		if err := m.save(j); err != nil {
+			return err
+		}
 	}
 	return m.execute(ctx, j)
 }
@@ -457,10 +472,14 @@ func (m *Manager) step(ctx context.Context, j *Journal, step string) error {
 			return err
 		}
 	case "nodeset":
-		if m.target.OSImage == "" {
+		img := m.target.OSImage
+		if j.Image != "" {
+			img = j.Image
+		}
+		if img == "" {
 			return fmt.Errorf("%s has no provmethod (osimage)", n)
 		}
-		_, err := m.xcatExec().Run(ctx, "", "nodeset", n, "osimage="+m.target.OSImage)
+		_, err := m.xcatExec().Run(ctx, "", "nodeset", n, "osimage="+img)
 		return err
 	case "boot", "reset", "off", "on":
 		_, err := m.xcatExec().Run(ctx, "", "rpower", n, step)

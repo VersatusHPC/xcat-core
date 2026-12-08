@@ -289,8 +289,15 @@ func TestMutationsNeedTheReservation(t *testing.T) {
 
 func TestProvisionOfAPoolNodeInstallsAndWaitsUntilBooted(t *testing.T) {
 	ev := newEnv(t, "")
+	// Before rpower boot the node is booted from its old install. The first poll after it
+	// can still read that stale "booted"; only a booted after "installing" is the new one.
+	polls := 0
 	ev.xc.status = func(node string, n int) string {
-		if node == "n1" && n < 4 {
+		if node != "n1" || ev.x.count("rpower n1 boot") == 0 {
+			return "booted"
+		}
+		polls++
+		if polls == 2 {
 			return "installing"
 		}
 		return "booted"
@@ -309,8 +316,8 @@ func TestProvisionOfAPoolNodeInstallsAndWaitsUntilBooted(t *testing.T) {
 	}
 	ev.x.inOrder(t, "nodeset n1 osimage=img2", "rpower n1 boot")
 	ev.e.inOrder(t, "n1 true")
-	if ev.xc.reads["n1"] < 4 {
-		t.Fatalf("finished before xCAT reported booted (reads=%d)", ev.xc.reads["n1"])
+	if polls < 3 {
+		t.Fatalf("finished on the stale booted status (polls=%d)", polls)
 	}
 }
 

@@ -124,9 +124,13 @@ func (c *LsdefClient) lsdef(ctx context.Context, args ...string) ([]Object, erro
 	return ParseStanza(bytes.NewReader(out))
 }
 
-// ListNodes returns the nodes in noderange, in lsdef order.
+// ListNodes returns the nodes in noderange, in lsdef order. An empty noderange lists every node.
 func (c *LsdefClient) ListNodes(ctx context.Context, noderange string) ([]Node, error) {
-	objs, err := c.lsdef(ctx, "-t", "node", "-z", noderange)
+	args := []string{"-t", "node", "-z"}
+	if noderange != "" {
+		args = append(args, noderange)
+	}
+	objs, err := c.lsdef(ctx, args...)
 	if err != nil {
 		return nil, err
 	}

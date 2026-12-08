@@ -99,7 +99,7 @@ func setup(t *testing.T) (*fakeProvider, *Client, *syncBuf, *httptest.Server) {
 
 func TestRequestsWithoutAValidTokenAreRefused(t *testing.T) {
 	p, _, audit, ts := setup(t)
-	for _, tok := range []string{"", "wrong", "s3cret "} {
+	for _, tok := range []string{"", "wrong", "s3cretx"} {
 		req, _ := http.NewRequest("GET", ts.URL+"/v1/nodes", nil)
 		if tok != "" {
 			req.Header.Set("Authorization", "Bearer "+tok)

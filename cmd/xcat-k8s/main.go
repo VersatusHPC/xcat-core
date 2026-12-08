@@ -70,6 +70,7 @@ type opts struct {
 	tlsKey      string
 	tokens      string
 	provTries   int
+	resTTL      time.Duration
 }
 
 func main() {
@@ -104,6 +105,7 @@ func main() {
 	fs.StringVar(&o.tlsKey, "tls-key", "/etc/xcat/cert/server-key.pem", "serve: TLS key")
 	fs.StringVar(&o.tokens, "tokens", "/etc/xcat-k8s/api-tokens", "serve: file of \"token principal\" lines, mode 0600")
 	fs.IntVar(&o.provTries, "provision-tries", 120, "serve: status polls (-interval apart) before a provision fails")
+	fs.DurationVar(&o.resTTL, "reservation-ttl", 15*time.Minute, "serve: reservation time limit when the client gives none; 0 = none")
 	fs.StringVar(&o.xcatHome, "xcat-home", "/var/lib/xcat-k8s/client", "guard: home directory of -xcat-user")
 	// Accept flags before and after the node name.
 	args := os.Args[2:]
@@ -205,13 +207,7 @@ func dispatch(ctx context.Context, cmd string, o opts) error {
 			WriteInventory: func(context.Context) error { return writeInv() },
 			DrainTimeout:   o.drain, Tries: o.tries, Interval: o.interval, MaxActive: o.maxActive,
 			PID: os.Getpid(), Log: log,
-			ReservedBy: func(node string) (string, error) {
-				r, err := reservations.Get(node)
-				if r == nil || err != nil {
-					return "", err
-				}
-				return r.Owner, nil
-			},
+			ReservedBy: reservations.Holder,
 		}
 		if !o.localLock {
 			m.Host = host
@@ -233,7 +229,7 @@ func dispatch(ctx context.Context, cmd string, o opts) error {
 	case "serve":
 		local := &infra.Local{Nodes: client, XcatExec: xex, Exec: workflow.LocalExec{}, Reservations: reservations,
 			StateDir: filepath.Join(o.stateDir, "api"), CPGroup: o.cfg.ControlPlaneGroup, WorkerGroup: o.cfg.WorkerGroup,
-			NewManager: newManager, Interval: o.interval, Tries: o.provTries}
+			NewManager: newManager, Interval: o.interval, Tries: o.provTries, DefaultTTL: o.resTTL}
 		return serve(ctx, o, local)
 	case "reprovision", "reboot", "poweroff", "poweron", "add", "remove", "fence":
 		if err := needNode(); err != nil {

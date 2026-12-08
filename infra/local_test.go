@@ -595,12 +595,21 @@ func TestExpiredReservationReturnsTheNodeToThePool(t *testing.T) {
 	if r, err := ev.l.Reserve(ev.ctx, "n2", "A", time.Minute); err != nil || r.Expires == nil {
 		t.Fatalf("reserve: %+v %v", r, err)
 	}
-	if ns, _ := ev.l.ListNodes(ev.ctx, Filter{Groups: []string{"compute"}, Available: true}); len(ns) != 0 {
-		t.Fatalf("available while reserved: %+v", ns)
+	avail := func() bool {
+		ns, _ := ev.l.ListNodes(ev.ctx, Filter{Groups: []string{"compute"}, Available: true})
+		for _, n := range ns {
+			if n.ID == "n2" {
+				return true
+			}
+		}
+		return false
+	}
+	if avail() {
+		t.Fatal("n2 available while reserved")
 	}
 	*now = now.Add(2 * time.Minute)
-	if ns, _ := ev.l.ListNodes(ev.ctx, Filter{Groups: []string{"compute"}, Available: true}); len(ns) != 1 || ns[0].ID != "n2" {
-		t.Fatalf("available after expiry: %+v", ns)
+	if !avail() {
+		t.Fatal("n2 not available after expiry")
 	}
 	_, err := ev.l.SetPower(ev.ctx, "n2", PowerOff, "A")
 	reason(t, err, ReasonNotReserved)

@@ -87,7 +87,7 @@ func (l *Local) Start(ctx context.Context) error {
 		}
 		if !op.Done() {
 			op.State = Interrupted
-			op.Error = Errorf(ReasonInternal, op.Node, "the service stopped during step %q; check the node, and run xcat-k8s resume %s for a worker", op.Step, op.Node)
+			op.Error = Errorf(ReasonInternal, op.Node, "the service stopped during step %q; check the node, and resume it (POST /v1/nodes/%s/resume) for a worker", op.Step, op.Node)
 			op.Updated = l.now()
 			if err := l.saveLocked(&op); err != nil {
 				return err
@@ -147,7 +147,8 @@ func (l *Local) ListNodes(ctx context.Context, f Filter) ([]Node, error) {
 		if err != nil {
 			return nil, err
 		}
-		if f.Available && (node.Reservation != nil || node.Operation != "") {
+		held := node.Reservation != nil && !node.Reservation.Expired(l.now())
+		if f.Available && (held || node.Operation != "") {
 			continue
 		}
 		out = append(out, node)
@@ -184,13 +185,32 @@ func (l *Local) GetNode(ctx context.Context, id string) (Node, error) {
 	return l.toNode(n)
 }
 
-// Reserve gives the node to owner.
+// Reserve gives the node to owner for ttl (0 = DefaultTTL). The owner renews by calling
+// it again. While an operation runs, the node keeps its owner even after the limit.
 func (l *Local) Reserve(ctx context.Context, id, owner string, ttl time.Duration) (reserve.Reservation, error) {
 	if strings.TrimSpace(owner) == "" {
 		return reserve.Reservation{}, Errorf(ReasonInvalid, id, "owner is empty")
 	}
+	if ttl < 0 {
+		return reserve.Reservation{}, Errorf(ReasonInvalid, id, "negative time limit %s", ttl)
+	}
+	if ttl == 0 {
+		ttl = l.DefaultTTL
+	}
 	if _, err := l.xnode(ctx, id); err != nil {
 		return reserve.Reservation{}, err
+	}
+	// Hold l.mu so that no operation starts between the check and the write.
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if busy := l.active[id]; busy != "" {
+		cur, err := l.Reservations.Get(id)
+		if err != nil {
+			return reserve.Reservation{}, Errorf(ReasonInternal, id, "%v", err)
+		}
+		if cur == nil || cur.Owner != owner {
+			return reserve.Reservation{}, Errorf(ReasonBusy, id, "operation %s is running", busy)
+		}
 	}
 	r, _, err := l.Reservations.Reserve(id, owner, Principal(ctx), ttl)
 	if errors.Is(err, reserve.ErrReservedByOther) {
@@ -223,20 +243,30 @@ func (l *Local) Release(ctx context.Context, id, owner string) error {
 	return nil
 }
 
+// holds checks that owner holds an unexpired reservation of the node.
+func (l *Local) holds(id, owner string) error {
+	r, err := l.Reservations.Get(id)
+	switch {
+	case err != nil:
+		return Errorf(ReasonInternal, id, "%v", err)
+	case r == nil:
+		return Errorf(ReasonNotReserved, id, "reserve the node before changing it")
+	case r.Owner != owner && !r.Expired(l.now()):
+		return Errorf(ReasonReservedByOther, id, "%s holds the node", r.Owner)
+	case r.Expired(l.now()):
+		return Errorf(ReasonNotReserved, id, "the reservation of %s expired at %s; reserve the node again", r.Owner, r.Expires.Format(time.RFC3339))
+	}
+	return nil
+}
+
 // owned checks that owner holds the node and that the node is in scope.
 func (l *Local) owned(ctx context.Context, id, owner string) (xcat.Node, error) {
 	n, err := l.xnode(ctx, id)
 	if err != nil {
 		return n, err
 	}
-	r, err := l.Reservations.Get(id)
-	switch {
-	case err != nil:
-		return n, Errorf(ReasonInternal, id, "%v", err)
-	case r == nil:
-		return n, Errorf(ReasonNotReserved, id, "reserve the node before changing it")
-	case r.Owner != owner:
-		return n, Errorf(ReasonReservedByOther, id, "%s holds the node", r.Owner)
+	if err := l.holds(id, owner); err != nil {
+		return n, err
 	}
 	if l.role(n) == RoleControlPlane {
 		return n, Errorf(ReasonUnsafe, id, "control-plane maintenance needs an etcd quorum check; out of scope")
@@ -292,13 +322,7 @@ func (l *Local) lifecycleRun(kind lifecycle.Kind, image, owner string) func(cont
 		l.step(op, "lifecycle "+string(kind))
 		m := l.NewManager(log)
 		m.OnStep = func(_, step string) { l.step(op, "lifecycle "+string(kind)+": "+step) }
-		m.ReservedBy = func(node string) (string, error) {
-			r, err := l.Reservations.Get(node)
-			if r == nil || err != nil {
-				return "", err
-			}
-			return r.Owner, nil
-		}
+		m.ReservedBy = l.Reservations.Holder
 		return m.Run(ctx, kind, op.Node, lifecycle.Options{Image: image, Owner: owner})
 	}
 }
@@ -387,6 +411,10 @@ func (l *Local) submit(ctx context.Context, node, kind, image, owner string,
 	}
 	if id := l.active[node]; id != "" {
 		return Operation{}, Errorf(ReasonBusy, node, "operation %s (%s) is running", id, l.ops[id].Kind)
+	}
+	// The reservation can have expired or changed owner since the caller checked it.
+	if err := l.holds(node, owner); err != nil {
+		return Operation{}, err
 	}
 	now := l.now()
 	op := &Operation{ID: newID(), Node: node, Kind: kind, Image: image, Owner: owner, Principal: principal,
@@ -528,17 +556,84 @@ func (l *Local) ListOperations(ctx context.Context, node string) ([]Operation, e
 	return out, nil
 }
 
-// Remove takes a worker out of Kubernetes and returns it to the pool.
+// Remove takes a worker out of Kubernetes (lifecycle remove: drain, delete, kubeadm
+// reset, power off), then out of the worker group, so the node is a pool node again.
 func (l *Local) Remove(ctx context.Context, id, owner string) (Operation, error) {
-	return Operation{}, Errorf(ReasonInternal, id, "not implemented")
+	n, err := l.owned(ctx, id, owner)
+	if err != nil {
+		return Operation{}, err
+	}
+	if l.role(n) != RoleWorker {
+		return Operation{}, Errorf(ReasonInvalid, id, "not in group %s; only a worker can be removed", l.WorkerGroup)
+	}
+	run := l.lifecycleRun(lifecycle.Remove, "", owner)
+	return l.submit(ctx, id, "remove", "", owner, func(ctx context.Context, op *Operation, log io.Writer) error {
+		if err := run(ctx, op, log); err != nil {
+			return err
+		}
+		return l.setGroup(ctx, op, "-m")
+	})
 }
 
-// Add installs a pool node and joins it to Kubernetes as a worker.
+// Add puts a pool node in the worker group, then installs it with image (empty = its
+// current osimage) and joins it (lifecycle add).
 func (l *Local) Add(ctx context.Context, id, image, owner string) (Operation, error) {
-	return Operation{}, Errorf(ReasonInternal, id, "not implemented")
+	n, err := l.owned(ctx, id, owner)
+	if err != nil {
+		return Operation{}, err
+	}
+	if l.role(n) != "" {
+		return Operation{}, Errorf(ReasonInvalid, id, "already in group %s; use provision", l.WorkerGroup)
+	}
+	run := l.lifecycleRun(lifecycle.Add, image, owner)
+	return l.submit(ctx, id, "add", image, owner, func(ctx context.Context, op *Operation, log io.Writer) error {
+		if err := l.setGroup(ctx, op, "-p"); err != nil {
+			return err
+		}
+		return run(ctx, op, log)
+	})
 }
 
-// Resume continues an interrupted lifecycle operation on a worker.
+// setGroup adds (-p) or removes (-m) the node from the worker group.
+func (l *Local) setGroup(ctx context.Context, op *Operation, flag string) error {
+	l.step(op, "chdef "+flag+" groups="+l.WorkerGroup)
+	if _, err := l.XcatExec.Run(ctx, "", "chdef", op.Node, flag, "groups="+l.WorkerGroup); err != nil {
+		return fmt.Errorf("chdef %s %s groups=%s: %w", op.Node, flag, l.WorkerGroup, err)
+	}
+	return nil
+}
+
+// Resume continues an interrupted lifecycle operation on a worker from its first
+// unfinished step. The lifecycle journal on this management node must exist.
 func (l *Local) Resume(ctx context.Context, id, owner string) (Operation, error) {
-	return Operation{}, Errorf(ReasonInternal, id, "not implemented")
+	n, err := l.owned(ctx, id, owner)
+	if err != nil {
+		return Operation{}, err
+	}
+	if l.role(n) != RoleWorker {
+		return Operation{}, Errorf(ReasonInvalid, id, "not a worker; nothing to resume")
+	}
+	js, err := l.NewManager(io.Discard).List()
+	if err != nil {
+		return Operation{}, Errorf(ReasonInternal, id, "%v", err)
+	}
+	var j *lifecycle.Journal
+	for i := range js {
+		if js[i].Node == id {
+			j = &js[i]
+		}
+	}
+	switch {
+	case j == nil:
+		return Operation{}, Errorf(ReasonInvalid, id, "no interrupted operation on this management node")
+	case j.Parked:
+		return Operation{}, Errorf(ReasonInvalid, id, "parked by %s; use power on or provision", j.Kind)
+	}
+	return l.submit(ctx, id, "resume", "", owner, func(ctx context.Context, op *Operation, log io.Writer) error {
+		l.step(op, "lifecycle resume "+string(j.Kind))
+		m := l.NewManager(log)
+		m.OnStep = func(_, step string) { l.step(op, "lifecycle resume "+string(j.Kind)+": "+step) }
+		m.ReservedBy = l.Reservations.Holder
+		return m.Resume(ctx, id)
+	})
 }

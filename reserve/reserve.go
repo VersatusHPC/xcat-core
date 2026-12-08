@@ -35,7 +35,14 @@ type Reservation struct {
 
 // Expired reports whether r has a time limit that has passed at now.
 func (r Reservation) Expired(now time.Time) bool {
-	return false
+	return r.Expires != nil && !now.Before(*r.Expires)
+}
+
+func (s *Store) now() time.Time {
+	if s.Now != nil {
+		return s.Now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 // Store keeps reservations under Dir. Dir must be on a local filesystem: the shared
@@ -104,29 +111,32 @@ func (s *Store) Reserve(node, owner, principal string, ttl time.Duration) (Reser
 		if err != nil {
 			return err
 		}
-		if cur != nil {
+		now := s.now()
+		switch {
+		case cur == nil, cur.Owner != owner && cur.Expired(now):
+			res = Reservation{Node: node, Owner: owner, Principal: principal, Since: now}
+			created = true
+		case cur.Owner != owner:
 			res = *cur
-			if cur.Owner != owner {
-				return fmt.Errorf("%w: %s holds %s since %s", ErrReservedByOther, cur.Owner, node, cur.Since.Format(time.RFC3339))
-			}
-			return nil
+			return fmt.Errorf("%w: %s holds %s since %s", ErrReservedByOther, cur.Owner, node, cur.Since.Format(time.RFC3339))
+		default:
+			res = *cur // renewal: keep Since and Principal
 		}
-		now := time.Now
-		if s.Now != nil {
-			now = s.Now
+		res.Expires = nil
+		if ttl > 0 {
+			e := now.Add(ttl)
+			res.Expires = &e
 		}
-		res = Reservation{Node: node, Owner: owner, Principal: principal, Since: now().UTC()}
 		b, _ := json.Marshal(res)
 		tmp := p + ".tmp"
 		if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
 			return err
 		}
-		if err := os.Rename(tmp, p); err != nil {
-			return err
-		}
-		created = true
-		return nil
+		return os.Rename(tmp, p)
 	})
+	if err != nil && !errors.Is(err, ErrReservedByOther) {
+		created = false
+	}
 	return res, created, err
 }
 
@@ -186,7 +196,7 @@ func (s *Store) List() ([]Reservation, error) {
 // Holder returns the owner of an unexpired reservation of node, or "".
 func (s *Store) Holder(node string) (string, error) {
 	r, err := s.Get(node)
-	if r == nil || err != nil {
+	if r == nil || err != nil || r.Expired(s.now()) {
 		return "", err
 	}
 	return r.Owner, nil

@@ -376,6 +376,9 @@ func (m *Manager) execute(ctx context.Context, j *Journal) error {
 			return m.record(j)
 		}
 		m.logf("%s: step %s", j.Node, step)
+		if m.OnStep != nil {
+			m.OnStep(j.Node, step)
+		}
 		err := m.step(ctx, j, step)
 		if err != nil {
 			if ctx.Err() == nil && passedDestructive(j) == "" && !destructive[step] {

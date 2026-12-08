@@ -290,6 +290,7 @@ func (l *Local) lifecycleRun(kind lifecycle.Kind, image, owner string) func(cont
 	return func(ctx context.Context, op *Operation, log io.Writer) error {
 		l.step(op, "lifecycle "+string(kind))
 		m := l.NewManager(log)
+		m.OnStep = func(_, step string) { l.step(op, "lifecycle "+string(kind)+": "+step) }
 		m.ReservedBy = func(node string) (string, error) {
 			r, err := l.Reservations.Get(node)
 			if r == nil || err != nil {

@@ -853,3 +853,69 @@ func TestBootstrapIsOnlyForPoolNodes(t *testing.T) {
 		t.Fatalf("xCAT commands ran: %v", c)
 	}
 }
+
+// interruptedW1 leaves w1 with an interrupted reboot journal and returns a restarted service.
+func interruptedW1(t *testing.T) *env {
+	ev := newEnv(t, "")
+	gate := make(chan struct{})
+	ev.x.rules = append(ev.x.rules, rule{frag: "rpower w1 reset", gate: gate})
+	s := &fakeSeq{mu: &sync.Mutex{}, i: new(int), outs: []string{nodeJSON("w1", true, "a")}}
+	ev.l.NewManager = wrapExec(ev, s)
+	ev.l.Reserve(ev.ctx, "w1", "A", 0)
+	op, _ := ev.l.SetPower(ev.ctx, "w1", PowerReboot, "A")
+	for ev.x.count("rpower w1 reset") == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	ev.stop()
+	ev.wait(t, op.ID)
+	ev2 := newEnv(t, ev.dir)
+	orig := wrapExec(ev2, &fakeSeq{mu: &sync.Mutex{}, i: new(int), outs: []string{nodeJSON("w1", true, "b")}})
+	ev2.l.NewManager = func(log io.Writer) *lifecycle.Manager {
+		m := orig(log)
+		m.Alive = func(int) bool { return false }
+		return m
+	}
+	return ev2
+}
+
+// A new operation on a worker with an interrupted journal fails inside lifecycle. The
+// API must refuse it before it answers 202, and name resume.
+func TestOperationOnAnInterruptedWorkerIsRefusedAtOnce(t *testing.T) {
+	ev := interruptedW1(t)
+	before := len(ev.x.list())
+	_, err := ev.l.SetPower(ev.ctx, "w1", PowerOff, "A")
+	reason(t, err, ReasonBusy)
+	if !strings.Contains(err.Error(), "resume") {
+		t.Fatalf("err = %v", err)
+	}
+	_, err = ev.l.Provision(ev.ctx, "w1", "img2", "A")
+	reason(t, err, ReasonBusy)
+	_, err = ev.l.Remove(ev.ctx, "w1", "A")
+	reason(t, err, ReasonBusy)
+	if ops, _ := ev.l.ListOperations(ev.ctx, "w1"); len(ops) != 1 {
+		t.Fatalf("operations recorded: %+v", ops)
+	}
+	if len(ev.x.list()) != before {
+		t.Fatalf("xCAT commands ran: %v", ev.x.list()[before:])
+	}
+}
+
+// A powered-off worker is parked, not interrupted: power on must still start.
+func TestParkedWorkerCanStillBePoweredOn(t *testing.T) {
+	ev := newEnv(t, "")
+	s := &fakeSeq{mu: &sync.Mutex{}, i: new(int), outs: []string{nodeJSON("w1", true, "a")}}
+	ev.l.NewManager = wrapExec(ev, s)
+	ev.l.Reserve(ev.ctx, "w1", "A", 0)
+	op, _ := ev.l.SetPower(ev.ctx, "w1", PowerOff, "A")
+	ev.wait(t, op.ID)
+	s.mu.Lock()
+	s.outs, *s.i = []string{nodeJSON("w1", true, "b")}, 0 // the node boots again
+	s.mu.Unlock()
+	op, err := ev.l.SetPower(ev.ctx, "w1", PowerOn, "A")
+	if err != nil {
+		t.Fatalf("power on of a parked worker: %v", err)
+	}
+	if op = ev.wait(t, op.ID); op.State != Succeeded {
+		t.Fatalf("op = %+v", op)
+	}
+}

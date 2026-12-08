@@ -74,6 +74,7 @@ type opts struct {
 }
 
 func main() {
+	os.Setenv("PATH", workflow.XcatPath(os.Getenv("PATH"), os.Getenv("XCATROOT")))
 	if len(os.Args) < 2 {
 		usage()
 	}

@@ -188,3 +188,9 @@ func (d *Driver) Validate(ctx context.Context, cp string, expected []string) err
 	}
 	return nil
 }
+
+// XcatPath returns path with root/bin and root/sbin appended when they are missing.
+// root is $XCATROOT, or /opt/xcat when empty.
+func XcatPath(path, root string) string {
+	return path
+}

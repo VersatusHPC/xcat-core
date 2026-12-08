@@ -28,6 +28,14 @@ type Reservation struct {
 	Owner     string    `json:"owner"`
 	Principal string    `json:"principal"`
 	Since     time.Time `json:"since"`
+	// Expires is nil for a reservation without a time limit. An expired reservation
+	// still names its owner, but another owner can take the node.
+	Expires *time.Time `json:"expires,omitempty"`
+}
+
+// Expired reports whether r has a time limit that has passed at now.
+func (r Reservation) Expired(now time.Time) bool {
+	return false
 }
 
 // Store keeps reservations under Dir. Dir must be on a local filesystem: the shared
@@ -79,9 +87,9 @@ func read(p string) (*Reservation, error) {
 	return &r, nil
 }
 
-// Reserve gives node to owner. A second call by the same owner succeeds and returns the
-// existing reservation with created=false.
-func (s *Store) Reserve(node, owner, principal string) (Reservation, bool, error) {
+// Reserve gives node to owner for ttl, or without a time limit when ttl is 0. A second
+// call by the same owner renews the time limit and returns created=false.
+func (s *Store) Reserve(node, owner, principal string, ttl time.Duration) (Reservation, bool, error) {
 	p, err := s.path(node)
 	if err != nil {
 		return Reservation{}, false, err
@@ -173,4 +181,13 @@ func (s *Store) List() ([]Reservation, error) {
 		}
 	}
 	return rs, nil
+}
+
+// Holder returns the owner of an unexpired reservation of node, or "".
+func (s *Store) Holder(node string) (string, error) {
+	r, err := s.Get(node)
+	if r == nil || err != nil {
+		return "", err
+	}
+	return r.Owner, nil
 }

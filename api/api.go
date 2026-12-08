@@ -74,6 +74,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("DELETE /v1/nodes/{id}/reservation", s.wrap(s.release))
 	mux.Handle("POST /v1/nodes/{id}/provision", s.wrap(s.provision))
 	mux.Handle("POST /v1/nodes/{id}/power", s.wrap(s.power))
+	mux.Handle("POST /v1/nodes/{id}/remove", s.wrap(s.notImplemented))
+	mux.Handle("POST /v1/nodes/{id}/add", s.wrap(s.notImplemented))
+	mux.Handle("POST /v1/nodes/{id}/resume", s.wrap(s.notImplemented))
 	mux.Handle("GET /v1/operations", s.wrap(s.listOps))
 	mux.Handle("GET /v1/operations/{id}", s.wrap(s.getOp))
 	return mux
@@ -202,6 +205,8 @@ type ownerBody struct {
 	Owner string `json:"owner"`
 	Image string `json:"image,omitempty"`
 	State string `json:"state,omitempty"`
+	// TTLSeconds limits a reservation; 0 takes the server default.
+	TTLSeconds int64 `json:"ttlSeconds,omitempty"`
 }
 
 func (s *Server) body(r *http.Request, x *exchange) (ownerBody, error) {
@@ -221,7 +226,7 @@ func (s *Server) reserve(ctx context.Context, r *http.Request, x *exchange) (int
 	if err != nil {
 		return 0, nil, err
 	}
-	res, err := s.Provider.Reserve(ctx, x.node, b.Owner)
+	res, err := s.Provider.Reserve(ctx, x.node, b.Owner, 0)
 	return http.StatusOK, res, err
 }
 
@@ -257,6 +262,10 @@ func (s *Server) power(ctx context.Context, r *http.Request, x *exchange) (int, 
 	}
 	op, err := s.Provider.SetPower(ctx, x.node, infra.PowerState(b.State), b.Owner)
 	return http.StatusAccepted, op, err
+}
+
+func (s *Server) notImplemented(ctx context.Context, r *http.Request, x *exchange) (int, any, error) {
+	return 0, nil, infra.Errorf(infra.ReasonInternal, x.node, "not implemented")
 }
 
 func (s *Server) listOps(ctx context.Context, r *http.Request, x *exchange) (int, any, error) {
@@ -379,7 +388,7 @@ func (c *Client) GetNode(ctx context.Context, id string) (infra.Node, error) {
 	return n, c.do(ctx, "GET", "/v1/nodes/"+esc(id), nil, &n)
 }
 
-func (c *Client) Reserve(ctx context.Context, id, owner string) (reserve.Reservation, error) {
+func (c *Client) Reserve(ctx context.Context, id, owner string, ttl time.Duration) (reserve.Reservation, error) {
 	var r reserve.Reservation
 	return r, c.do(ctx, "PUT", "/v1/nodes/"+esc(id)+"/reservation", ownerBody{Owner: owner}, &r)
 }
@@ -412,4 +421,16 @@ func (c *Client) ListOperations(ctx context.Context, node string) ([]infra.Opera
 	var out struct{ Items []infra.Operation }
 	err := c.do(ctx, "GET", "/v1/operations?node="+url.QueryEscape(node), nil, &out)
 	return out.Items, err
+}
+
+func (c *Client) Remove(ctx context.Context, id, owner string) (infra.Operation, error) {
+	return infra.Operation{}, infra.Errorf(infra.ReasonInternal, id, "not implemented")
+}
+
+func (c *Client) Add(ctx context.Context, id, image, owner string) (infra.Operation, error) {
+	return infra.Operation{}, infra.Errorf(infra.ReasonInternal, id, "not implemented")
+}
+
+func (c *Client) Resume(ctx context.Context, id, owner string) (infra.Operation, error) {
+	return infra.Operation{}, infra.Errorf(infra.ReasonInternal, id, "not implemented")
 }

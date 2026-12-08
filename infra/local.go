@@ -29,7 +29,8 @@ type Local struct {
 	XcatExec     workflow.Exec // nodeset and rpower, as the xcat-k8s identity
 	Exec         workflow.Exec // ssh
 	Reservations *reserve.Store
-	StateDir     string // operations are kept in StateDir/ops
+	StateDir     string        // operations are kept in StateDir/ops
+	DefaultTTL   time.Duration // reservation time limit when the caller gives 0; 0 = none
 	CPGroup      string
 	WorkerGroup  string
 	// NewManager returns a lifecycle manager for one operation; log receives its output.
@@ -184,14 +185,14 @@ func (l *Local) GetNode(ctx context.Context, id string) (Node, error) {
 }
 
 // Reserve gives the node to owner.
-func (l *Local) Reserve(ctx context.Context, id, owner string) (reserve.Reservation, error) {
+func (l *Local) Reserve(ctx context.Context, id, owner string, ttl time.Duration) (reserve.Reservation, error) {
 	if strings.TrimSpace(owner) == "" {
 		return reserve.Reservation{}, Errorf(ReasonInvalid, id, "owner is empty")
 	}
 	if _, err := l.xnode(ctx, id); err != nil {
 		return reserve.Reservation{}, err
 	}
-	r, _, err := l.Reservations.Reserve(id, owner, Principal(ctx))
+	r, _, err := l.Reservations.Reserve(id, owner, Principal(ctx), ttl)
 	if errors.Is(err, reserve.ErrReservedByOther) {
 		return r, Errorf(ReasonReservedByOther, id, "%v", err)
 	}
@@ -525,4 +526,19 @@ func (l *Local) ListOperations(ctx context.Context, node string) ([]Operation, e
 		return out[i].Created.Before(out[j].Created)
 	})
 	return out, nil
+}
+
+// Remove takes a worker out of Kubernetes and returns it to the pool.
+func (l *Local) Remove(ctx context.Context, id, owner string) (Operation, error) {
+	return Operation{}, Errorf(ReasonInternal, id, "not implemented")
+}
+
+// Add installs a pool node and joins it to Kubernetes as a worker.
+func (l *Local) Add(ctx context.Context, id, image, owner string) (Operation, error) {
+	return Operation{}, Errorf(ReasonInternal, id, "not implemented")
+}
+
+// Resume continues an interrupted lifecycle operation on a worker.
+func (l *Local) Resume(ctx context.Context, id, owner string) (Operation, error) {
+	return Operation{}, Errorf(ReasonInternal, id, "not implemented")
 }

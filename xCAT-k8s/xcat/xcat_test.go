@@ -112,3 +112,21 @@ func TestNetworkContains(t *testing.T) {
 		t.Fatalf("PrefixLen = %d", got)
 	}
 }
+
+type argvRunner struct{ argv []string }
+
+func (r *argvRunner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
+	r.argv = append([]string{name}, args...)
+	return nil, nil
+}
+
+// lsdef with an empty noderange argument fails; without one it lists every node.
+func TestListNodesWithoutANoderangeListsEveryNode(t *testing.T) {
+	r := &argvRunner{}
+	if _, err := (&LsdefClient{Runner: r}).ListNodes(context.Background(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(r.argv, " "); got != "lsdef -t node -z" {
+		t.Fatalf("argv = %q", got)
+	}
+}

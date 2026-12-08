@@ -232,6 +232,54 @@ func TestKubectlFallsBackToTheNextControlPlane(t *testing.T) {
 	f.inOrder(t, "cp2 kubectl cordon w1", "rpower w1 reset", "cp2 kubectl uncordon w1")
 }
 
+// LocalExec reports a failed ssh as "ssh: exit status N: <stderr>". When kubectl itself
+// answered (exit 1), the next control plane would only repeat the same drain.
+func TestKubectlErrorIsNotRetriedOnTheNextControlPlane(t *testing.T) {
+	f := (&fakeExec{}).
+		on("kubectl get node w1", nodeJSON("w1", true, "a"), nil).
+		on("kubectl drain w1", "", errors.New("ssh: exit status 1: error: unable to drain node \"w1\": global timeout reached: 1m0s"))
+	m := manager(t, f)
+	err := m.Run(context.Background(), Reboot, "w1", Options{})
+	if !errors.Is(err, ErrUnsafe) {
+		t.Fatalf("err = %v", err)
+	}
+	n := 0
+	for _, c := range f.calls {
+		if strings.Contains(c, "kubectl drain w1") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("drain ran %d times, want 1\ncalls:\n%s", n, strings.Join(f.calls, "\n"))
+	}
+}
+
+// ssh exits 255 when it cannot reach the host; that case moves to the next control plane.
+func TestSSHExit255FallsBackToTheNextControlPlane(t *testing.T) {
+	f := (&fakeExec{}).
+		on("cp1 kubectl", "", errors.New("ssh: exit status 255: ssh: connect to host cp1 port 22: Connection timed out")).
+		seq("cp2 kubectl get node w1", nodeJSON("w1", true, "a"), nodeJSON("w1", true, "b"))
+	m := manager(t, f)
+	if err := m.Run(context.Background(), Reboot, "w1", Options{}); err != nil {
+		t.Fatal(err)
+	}
+	f.inOrder(t, "cp2 kubectl cordon w1", "rpower w1 reset", "cp2 kubectl uncordon w1")
+}
+
+// The guard denies nodeset and rpower on Kubernetes nodes to every identity but xcat-k8s.
+func TestXcatCommandsRunAsTheToolIdentity(t *testing.T) {
+	f := (&fakeExec{}).
+		seq("kubectl get node w1 -o json", nodeJSON("w1", true, "a"), nodeJSON("w1", false, "a"), nodeJSON("w1", true, "b"))
+	x := &fakeExec{}
+	m := manager(t, f)
+	m.XcatExec = x
+	if err := m.Run(context.Background(), Reprovision, "w1", Options{}); err != nil {
+		t.Fatal(err)
+	}
+	f.never(t, "nodeset", "rpower")
+	x.inOrder(t, "nodeset w1 osimage=img9", "rpower w1 boot")
+}
+
 func TestRebootWaitsForANewBootID(t *testing.T) {
 	// The node still reports Ready on the old boot right after the reset.
 	f := (&fakeExec{}).seq("kubectl get node w1",
@@ -566,5 +614,174 @@ func TestCancelStopsTheWaitAtOnce(t *testing.T) {
 	}
 	if err == nil || time.Since(start) > 5*time.Second {
 		t.Fatalf("wait-ready: err = %v after %v", err, time.Since(start))
+	}
+}
+
+// memCoord is a Coordinator shared by several Managers, as the Kubernetes API is shared by
+// several management nodes.
+type memCoord struct {
+	locks   int
+	records map[string]Record
+	puts    []Record
+}
+
+func newCoord() *memCoord { return &memCoord{records: map[string]Record{}} }
+
+func (c *memCoord) Lock(context.Context) (func(), error) { c.locks++; return func() {}, nil }
+func (c *memCoord) List(context.Context) ([]Record, error) {
+	var rs []Record
+	for _, r := range c.records {
+		rs = append(rs, r)
+	}
+	return rs, nil
+}
+func (c *memCoord) Put(_ context.Context, r Record) error {
+	c.records[r.Node] = r
+	c.puts = append(c.puts, r)
+	return nil
+}
+func (c *memCoord) Drop(_ context.Context, node string) error { delete(c.records, node); return nil }
+
+// Two management nodes keep their journals in different state directories; only the
+// coordinator is shared.
+func TestOperationOnAnotherManagementNodeConflicts(t *testing.T) {
+	c := newCoord()
+	f1 := (&fakeExec{}).on("kubectl get node", nodeJSON("w1", true, "a"), nil)
+	m1 := manager(t, f1)
+	m1.Coord, m1.Host = c, "mn1"
+	if _, err := m1.admit(Reboot, "w1", false); err != nil {
+		t.Fatal(err)
+	}
+	f2 := (&fakeExec{}).on("kubectl get node", nodeJSON("w2", true, "a"), nil)
+	m2 := manager(t, f2)
+	m2.Coord, m2.Host, m2.PID = c, "mn2", 9999
+	err := m2.Run(context.Background(), Reboot, "w2", Options{})
+	if !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "w1") {
+		t.Fatalf("other node: err = %v, want ErrConflict naming w1", err)
+	}
+	err = m2.Run(context.Background(), Reboot, "w1", Options{})
+	if !errors.Is(err, ErrBusy) || !strings.Contains(err.Error(), "mn1") {
+		t.Fatalf("same node: err = %v, want ErrBusy naming mn1", err)
+	}
+	f2.never(t, "kubectl cordon", "rpower")
+}
+
+func TestOperationRecordsMaintenanceAndDropsItWhenDone(t *testing.T) {
+	c := newCoord()
+	f := (&fakeExec{}).seq("kubectl get node w1", nodeJSON("w1", true, "a"), nodeJSON("w1", true, "b"))
+	m := manager(t, f)
+	m.Coord, m.Host = c, "mn1"
+	if err := m.Run(context.Background(), Reboot, "w1", Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.puts) == 0 || c.puts[0] != (Record{Node: "w1", Kind: Reboot, Host: "mn1"}) {
+		t.Fatalf("puts = %+v", c.puts)
+	}
+	if len(c.records) != 0 {
+		t.Fatalf("records left after the operation: %+v", c.records)
+	}
+	if c.locks == 0 {
+		t.Fatal("admission did not take the coordinator's lock")
+	}
+	if _, err := os.Stat(filepath.Join(m.StateDir, "admit.lock.d")); err == nil {
+		t.Fatal("the local lock directory is still used")
+	}
+}
+
+func TestRolledBackOperationDropsItsRecord(t *testing.T) {
+	c := newCoord()
+	f := (&fakeExec{}).
+		on("kubectl get node w1", nodeJSON("w1", true, "a"), nil).
+		on("kubectl drain w1", "", errors.New("Cannot evict pod"))
+	m := manager(t, f)
+	m.Coord, m.Host = c, "mn1"
+	if err := m.Run(context.Background(), Reboot, "w1", Options{}); !errors.Is(err, ErrUnsafe) {
+		t.Fatalf("err = %v", err)
+	}
+	if len(c.records) != 0 {
+		t.Fatalf("records left after rollback: %+v", c.records)
+	}
+}
+
+func TestParkedRecordIsVisibleAndDoesNotCountAsActive(t *testing.T) {
+	c := newCoord()
+	f1 := (&fakeExec{}).on("kubectl get node w1", nodeJSON("w1", true, "a"), nil)
+	m1 := manager(t, f1)
+	m1.Coord, m1.Host = c, "mn1"
+	if err := m1.Run(context.Background(), PowerOff, "w1", Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if r := c.records["w1"]; !r.Parked || r.Kind != PowerOff {
+		t.Fatalf("record = %+v, want parked poweroff", r)
+	}
+	f2 := (&fakeExec{}).seq("kubectl get node w2", nodeJSON("w2", true, "a"), nodeJSON("w2", true, "b"))
+	m2 := manager(t, f2)
+	m2.Coord, m2.Host, m2.PID = c, "mn2", 9999
+	if err := m2.Run(context.Background(), Reboot, "w2", Options{}); err != nil {
+		t.Fatalf("a parked node on another MN blocked a reboot: %v", err)
+	}
+	if err := m2.Run(context.Background(), PowerOn, "w1", Options{}); !errors.Is(err, ErrBusy) || !strings.Contains(err.Error(), "mn1") {
+		t.Fatalf("poweron of a node parked by mn1 from mn2: err = %v", err)
+	}
+}
+
+func TestReprovisionUsesTheRequestedImage(t *testing.T) {
+	f := (&fakeExec{}).
+		seq("kubectl get node w1 -o json", nodeJSON("w1", true, "a"), nodeJSON("w1", false, "a"), nodeJSON("w1", true, "b"))
+	m := manager(t, f)
+	if err := m.Run(context.Background(), Reprovision, "w1", Options{Image: "img7"}); err != nil {
+		t.Fatal(err)
+	}
+	f.inOrder(t, "nodeset w1 osimage=img7")
+	f.never(t, "osimage=img9")
+}
+
+func TestImageIsKeptForResume(t *testing.T) {
+	f := (&fakeExec{}).on("kubectl get node w1", nodeJSON("w1", true, "a"), nil)
+	m := manager(t, f)
+	m.PID = 7 // a dead process
+	j, err := m.admit(Reprovision, "w1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Image = "img7"
+	j.Next = 4 // nodeset
+	if err := m.save(j); err != nil {
+		t.Fatal(err)
+	}
+	m.PID = 4242
+	f2 := (&fakeExec{}).seq("kubectl get node w1", nodeJSON("w1", false, "a"), nodeJSON("w1", true, "b"))
+	m.Exec = f2
+	if err := m.Resume(context.Background(), "w1"); err != nil {
+		t.Fatal(err)
+	}
+	f2.inOrder(t, "nodeset w1 osimage=img7")
+}
+
+func TestReservedNodeRefusesAnotherOwner(t *testing.T) {
+	f := (&fakeExec{}).seq("kubectl get node w1", nodeJSON("w1", true, "a"), nodeJSON("w1", true, "b"))
+	m := manager(t, f)
+	m.ReservedBy = func(node string) (string, error) { return "clusterA", nil }
+	err := m.Run(context.Background(), Reboot, "w1", Options{})
+	if !errors.Is(err, ErrReserved) || !strings.Contains(err.Error(), "clusterA") {
+		t.Fatalf("err = %v", err)
+	}
+	f.never(t, "kubectl cordon", "rpower")
+	if err := m.Run(context.Background(), Reboot, "w1", Options{Owner: "clusterA"}); err != nil {
+		t.Fatalf("owner: %v", err)
+	}
+}
+
+func TestOnStepReportsEachStep(t *testing.T) {
+	f := (&fakeExec{}).seq("kubectl get node w1", nodeJSON("w1", true, "a"), nodeJSON("w1", true, "b"))
+	m := manager(t, f)
+	var got []string
+	m.OnStep = func(node, step string) { got = append(got, node+":"+step) }
+	if err := m.Run(context.Background(), Reboot, "w1", Options{}); err != nil {
+		t.Fatal(err)
+	}
+	want := "w1:check w1:cordon w1:drain w1:reset w1:wait-ready w1:uncordon"
+	if strings.Join(got, " ") != want {
+		t.Fatalf("steps = %q, want %q", got, want)
 	}
 }

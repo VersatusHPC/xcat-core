@@ -1,0 +1,528 @@
+package infra
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/VersatusHPC/xcat-k8s/lifecycle"
+	"github.com/VersatusHPC/xcat-k8s/reserve"
+	"github.com/VersatusHPC/xcat-k8s/workflow"
+	"github.com/VersatusHPC/xcat-k8s/xcat"
+)
+
+// Local implements Provider on the management node. It reads the inventory from xCAT on
+// every call and keeps only what xCAT has no place for: reservations and operations.
+type Local struct {
+	Nodes        xcat.Client
+	XcatExec     workflow.Exec // nodeset and rpower, as the xcat-k8s identity
+	Exec         workflow.Exec // ssh
+	Reservations *reserve.Store
+	StateDir     string // operations are kept in StateDir/ops
+	CPGroup      string
+	WorkerGroup  string
+	// NewManager returns a lifecycle manager for one operation; log receives its output.
+	NewManager func(log io.Writer) *lifecycle.Manager
+	Interval   time.Duration // between status polls
+	Tries      int           // status polls before a provision fails
+	Sleep      func(time.Duration)
+	Now        func() time.Time
+
+	mu     sync.Mutex
+	ops    map[string]*Operation
+	active map[string]string // node -> running operation
+	keys   map[string]string // principal + key -> operation
+	ctx    context.Context
+	wg     sync.WaitGroup
+}
+
+var _ Provider = (*Local)(nil)
+
+var nodeID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+func (l *Local) now() time.Time {
+	if l.Now != nil {
+		return l.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (l *Local) opsDir() string { return filepath.Join(l.StateDir, "ops") }
+
+// Start loads the recorded operations. One that was pending or running when the service
+// stopped is marked Interrupted: its goroutine is gone, so it no longer holds the node.
+// ctx bounds every operation started later.
+func (l *Local) Start(ctx context.Context) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.ctx = ctx
+	l.ops, l.active, l.keys = map[string]*Operation{}, map[string]string{}, map[string]string{}
+	if err := os.MkdirAll(l.opsDir(), 0o700); err != nil {
+		return err
+	}
+	files, err := filepath.Glob(filepath.Join(l.opsDir(), "*.json"))
+	if err != nil {
+		return err
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return err
+		}
+		var op Operation
+		if err := json.Unmarshal(b, &op); err != nil {
+			return fmt.Errorf("%s: %w", f, err)
+		}
+		if !op.Done() {
+			op.State = Interrupted
+			op.Error = Errorf(ReasonInternal, op.Node, "the service stopped during step %q; check the node, and run xcat-k8s resume %s for a worker", op.Step, op.Node)
+			op.Updated = l.now()
+			if err := l.saveLocked(&op); err != nil {
+				return err
+			}
+		}
+		l.ops[op.ID] = &op
+		if op.IdempotencyKey != "" {
+			l.keys[op.Principal+"\x00"+op.IdempotencyKey] = op.ID
+		}
+	}
+	return nil
+}
+
+// Wait blocks until every started operation has ended.
+func (l *Local) Wait() { l.wg.Wait() }
+
+func (l *Local) role(n xcat.Node) string {
+	switch {
+	case n.InGroup(l.CPGroup):
+		return RoleControlPlane
+	case n.InGroup(l.WorkerGroup):
+		return RoleWorker
+	}
+	return ""
+}
+
+func (l *Local) toNode(n xcat.Node) (Node, error) {
+	out := Node{ID: n.Name, Groups: n.Groups, IP: n.IP, MAC: n.Attrs["mac"], Arch: n.Attrs["arch"],
+		OSImage: n.OSImage, Mgt: n.Attrs["mgt"], Status: n.Attrs["status"], Role: l.role(n)}
+	r, err := l.Reservations.Get(n.Name)
+	if err != nil {
+		return out, err
+	}
+	out.Reservation = r
+	l.mu.Lock()
+	out.Operation = l.active[n.Name]
+	l.mu.Unlock()
+	return out, nil
+}
+
+// ListNodes returns the xCAT nodes that match f.
+func (l *Local) ListNodes(ctx context.Context, f Filter) ([]Node, error) {
+	ns, err := l.Nodes.ListNodes(ctx, "")
+	if err != nil {
+		return nil, Errorf(ReasonInternal, "", "%v", err)
+	}
+	var out []Node
+	for _, n := range ns {
+		match := true
+		for _, g := range f.Groups {
+			match = match && n.InGroup(g)
+		}
+		if !match {
+			continue
+		}
+		node, err := l.toNode(n)
+		if err != nil {
+			return nil, err
+		}
+		if f.Available && (node.Reservation != nil || node.Operation != "") {
+			continue
+		}
+		out = append(out, node)
+	}
+	return out, nil
+}
+
+func (l *Local) xnode(ctx context.Context, id string) (xcat.Node, error) {
+	if !nodeID.MatchString(id) {
+		return xcat.Node{}, Errorf(ReasonInvalid, id, "not a node name")
+	}
+	ns, err := l.Nodes.ListNodes(ctx, id)
+	if err != nil {
+		if strings.Contains(err.Error(), "Could not find") {
+			return xcat.Node{}, Errorf(ReasonNotFound, id, "no such xCAT node")
+		}
+		return xcat.Node{}, Errorf(ReasonInternal, id, "%v", err)
+	}
+	// A group name is a valid noderange too; only an exact node name counts.
+	for _, n := range ns {
+		if n.Name == id {
+			return n, nil
+		}
+	}
+	return xcat.Node{}, Errorf(ReasonNotFound, id, "no such xCAT node")
+}
+
+// GetNode returns one node.
+func (l *Local) GetNode(ctx context.Context, id string) (Node, error) {
+	n, err := l.xnode(ctx, id)
+	if err != nil {
+		return Node{}, err
+	}
+	return l.toNode(n)
+}
+
+// Reserve gives the node to owner.
+func (l *Local) Reserve(ctx context.Context, id, owner string) (reserve.Reservation, error) {
+	if strings.TrimSpace(owner) == "" {
+		return reserve.Reservation{}, Errorf(ReasonInvalid, id, "owner is empty")
+	}
+	if _, err := l.xnode(ctx, id); err != nil {
+		return reserve.Reservation{}, err
+	}
+	r, _, err := l.Reservations.Reserve(id, owner, Principal(ctx))
+	if errors.Is(err, reserve.ErrReservedByOther) {
+		return r, Errorf(ReasonReservedByOther, id, "%v", err)
+	}
+	if err != nil {
+		return r, Errorf(ReasonInternal, id, "%v", err)
+	}
+	return r, nil
+}
+
+// Release frees the node. It refuses while an operation runs on the node.
+func (l *Local) Release(ctx context.Context, id, owner string) error {
+	if _, err := l.xnode(ctx, id); err != nil {
+		return err
+	}
+	l.mu.Lock()
+	busy := l.active[id]
+	l.mu.Unlock()
+	if busy != "" {
+		return Errorf(ReasonBusy, id, "operation %s is running", busy)
+	}
+	_, err := l.Reservations.Release(id, owner)
+	if errors.Is(err, reserve.ErrNotOwner) {
+		return Errorf(ReasonReservedByOther, id, "%v", err)
+	}
+	if err != nil {
+		return Errorf(ReasonInternal, id, "%v", err)
+	}
+	return nil
+}
+
+// owned checks that owner holds the node and that the node is in scope.
+func (l *Local) owned(ctx context.Context, id, owner string) (xcat.Node, error) {
+	n, err := l.xnode(ctx, id)
+	if err != nil {
+		return n, err
+	}
+	r, err := l.Reservations.Get(id)
+	switch {
+	case err != nil:
+		return n, Errorf(ReasonInternal, id, "%v", err)
+	case r == nil:
+		return n, Errorf(ReasonNotReserved, id, "reserve the node before changing it")
+	case r.Owner != owner:
+		return n, Errorf(ReasonReservedByOther, id, "%s holds the node", r.Owner)
+	}
+	if l.role(n) == RoleControlPlane {
+		return n, Errorf(ReasonUnsafe, id, "control-plane maintenance needs an etcd quorum check; out of scope")
+	}
+	return n, nil
+}
+
+// Provision installs image on the node. A Kubernetes worker is drained, reinstalled and
+// rejoined by lifecycle reprovision; any other node is installed with nodeset and rpower
+// and followed until xCAT reports it booted.
+func (l *Local) Provision(ctx context.Context, id, image, owner string) (Operation, error) {
+	if image == "" {
+		return Operation{}, Errorf(ReasonInvalid, id, "image is empty")
+	}
+	n, err := l.owned(ctx, id, owner)
+	if err != nil {
+		return Operation{}, err
+	}
+	if l.role(n) == RoleWorker {
+		return l.submit(ctx, id, "provision", image, owner, l.lifecycleRun(lifecycle.Reprovision, image, owner))
+	}
+	return l.submit(ctx, id, "provision", image, owner, func(ctx context.Context, op *Operation, log io.Writer) error {
+		return l.install(ctx, op, image, log)
+	})
+}
+
+var powerKinds = map[PowerState]lifecycle.Kind{PowerOn: lifecycle.PowerOn, PowerOff: lifecycle.PowerOff, PowerReboot: lifecycle.Reboot}
+var rpowerVerb = map[PowerState]string{PowerOn: "on", PowerOff: "off", PowerReboot: "reset"}
+
+// SetPower changes the power state. A Kubernetes worker goes through lifecycle, so it is
+// drained before off or reboot.
+func (l *Local) SetPower(ctx context.Context, id string, s PowerState, owner string) (Operation, error) {
+	if _, ok := powerKinds[s]; !ok {
+		return Operation{}, Errorf(ReasonInvalid, id, "power state %q: want on, off or reboot", s)
+	}
+	n, err := l.owned(ctx, id, owner)
+	if err != nil {
+		return Operation{}, err
+	}
+	kind := "power-" + string(s)
+	if l.role(n) == RoleWorker {
+		return l.submit(ctx, id, kind, "", owner, l.lifecycleRun(powerKinds[s], "", owner))
+	}
+	return l.submit(ctx, id, kind, "", owner, func(ctx context.Context, op *Operation, log io.Writer) error {
+		l.step(op, "rpower "+rpowerVerb[s])
+		_, err := l.XcatExec.Run(ctx, "", "rpower", id, rpowerVerb[s])
+		return err
+	})
+}
+
+func (l *Local) lifecycleRun(kind lifecycle.Kind, image, owner string) func(context.Context, *Operation, io.Writer) error {
+	return func(ctx context.Context, op *Operation, log io.Writer) error {
+		l.step(op, "lifecycle "+string(kind))
+		m := l.NewManager(log)
+		m.OnStep = func(_, step string) { l.step(op, "lifecycle "+string(kind)+": "+step) }
+		m.ReservedBy = func(node string) (string, error) {
+			r, err := l.Reservations.Get(node)
+			if r == nil || err != nil {
+				return "", err
+			}
+			return r.Owner, nil
+		}
+		return m.Run(ctx, kind, op.Node, lifecycle.Options{Image: image, Owner: owner})
+	}
+}
+
+// install runs nodeset and rpower boot, then waits until xCAT reports the node booted
+// and ssh answers. A node may report "booted" from its previous boot, so a booted status
+// counts only after a different status was seen, or after statustime changed.
+func (l *Local) install(ctx context.Context, op *Operation, image string, log io.Writer) error {
+	id := op.Node
+	before, err := l.xnode(ctx, id)
+	if err != nil {
+		return err
+	}
+	l.step(op, "nodeset")
+	if _, err := l.XcatExec.Run(ctx, "", "nodeset", id, "osimage="+image); err != nil {
+		return fmt.Errorf("nodeset: %w", err)
+	}
+	l.step(op, "rpower boot")
+	if _, err := l.XcatExec.Run(ctx, "", "rpower", id, "boot"); err != nil {
+		return fmt.Errorf("rpower boot: %w", err)
+	}
+	l.step(op, "wait booted")
+	tries := l.Tries
+	if tries < 1 {
+		tries = 1
+	}
+	seenOther, last := false, ""
+	for i := 1; ; i++ {
+		n, err := l.xnode(ctx, id)
+		if err == nil {
+			last = n.Attrs["status"]
+			fmt.Fprintf(log, "%s %s: status %s\n", l.now().Format(time.RFC3339), id, last)
+			if last != "booted" {
+				seenOther = true
+			} else if seenOther || n.Attrs["statustime"] != before.Attrs["statustime"] {
+				break
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if i >= tries {
+			return fmt.Errorf("%s not booted after %d polls (last status %s)", id, tries, last)
+		}
+		l.sleep(ctx)
+	}
+	l.step(op, "wait ssh")
+	d := &workflow.Driver{Exec: l.Exec, Interval: l.Interval, Sleep: func(time.Duration) { l.sleep(ctx) }}
+	return d.WaitReachable(ctx, []string{id}, tries)
+}
+
+func (l *Local) sleep(ctx context.Context) {
+	if l.Sleep != nil {
+		l.Sleep(l.Interval)
+		return
+	}
+	t := time.NewTimer(l.Interval)
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-ctx.Done():
+	}
+}
+
+func newID() string {
+	b := make([]byte, 6)
+	rand.Read(b)
+	return "op-" + time.Now().UTC().Format("20060102-150405") + "-" + hex.EncodeToString(b)
+}
+
+// submit records a new operation and starts it, or returns the operation that an earlier
+// call with the same principal and idempotency key started.
+func (l *Local) submit(ctx context.Context, node, kind, image, owner string,
+	run func(context.Context, *Operation, io.Writer) error) (Operation, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	principal, key := Principal(ctx), IdempotencyKey(ctx)
+	if key != "" {
+		if id, ok := l.keys[principal+"\x00"+key]; ok {
+			op := l.ops[id]
+			if op.Node != node || op.Kind != kind || op.Image != image {
+				return Operation{}, Errorf(ReasonIdempotency, node, "key %q was used for %s %s", key, op.Kind, op.Node)
+			}
+			return *op, nil
+		}
+	}
+	if id := l.active[node]; id != "" {
+		return Operation{}, Errorf(ReasonBusy, node, "operation %s (%s) is running", id, l.ops[id].Kind)
+	}
+	now := l.now()
+	op := &Operation{ID: newID(), Node: node, Kind: kind, Image: image, Owner: owner, Principal: principal,
+		IdempotencyKey: key, State: Pending, Created: now, Updated: now}
+	if err := l.saveLocked(op); err != nil {
+		return Operation{}, Errorf(ReasonInternal, node, "%v", err)
+	}
+	l.ops[op.ID] = op
+	l.active[node] = op.ID
+	if key != "" {
+		l.keys[principal+"\x00"+key] = op.ID
+	}
+	l.wg.Add(1)
+	go l.runOp(op, run)
+	return *op, nil
+}
+
+func (l *Local) runOp(op *Operation, run func(context.Context, *Operation, io.Writer) error) {
+	defer l.wg.Done()
+	logf, err := os.OpenFile(filepath.Join(l.opsDir(), op.ID+".log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	var log io.Writer = io.Discard
+	if err == nil {
+		defer logf.Close()
+		log = logf
+	}
+	l.update(op, func(o *Operation) { o.State = Running })
+	err = run(l.ctx, op, log)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	switch {
+	case err == nil:
+		op.State = Succeeded
+	case l.ctx.Err() != nil:
+		op.State = Interrupted
+		op.Error = toError(op.Node, err)
+	default:
+		op.State = Failed
+		op.Error = toError(op.Node, err)
+	}
+	op.Updated = l.now()
+	delete(l.active, op.Node)
+	l.saveLocked(op)
+}
+
+func (l *Local) step(op *Operation, s string) {
+	l.update(op, func(o *Operation) { o.Step = s })
+}
+
+func (l *Local) update(op *Operation, fn func(*Operation)) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	fn(op)
+	op.Updated = l.now()
+	l.saveLocked(op)
+}
+
+// toError maps lifecycle errors to reasons.
+func toError(node string, err error) *Error {
+	var e *Error
+	switch {
+	case errors.As(err, &e):
+		return e
+	case errors.Is(err, lifecycle.ErrUnsafe):
+		return Errorf(ReasonUnsafe, node, "%v", err)
+	case errors.Is(err, lifecycle.ErrBusy), errors.Is(err, lifecycle.ErrConflict), errors.Is(err, lifecycle.ErrInterrupted):
+		return Errorf(ReasonBusy, node, "%v", err)
+	case errors.Is(err, lifecycle.ErrReserved):
+		return Errorf(ReasonReservedByOther, node, "%v", err)
+	}
+	return Errorf(ReasonInternal, node, "%v", err)
+}
+
+func (l *Local) saveLocked(op *Operation) error {
+	b, err := json.MarshalIndent(op, "", "  ")
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(l.opsDir(), op.ID+".*.tmp")
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(append(b, '\n')); err != nil {
+		f.Close()
+		os.Remove(f.Name())
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), filepath.Join(l.opsDir(), op.ID+".json"))
+}
+
+// GetStatus reads the power state with rpower stat, and the xCAT status.
+func (l *Local) GetStatus(ctx context.Context, id string) (NodeStatus, error) {
+	node, err := l.GetNode(ctx, id)
+	if err != nil {
+		return NodeStatus{}, err
+	}
+	st := NodeStatus{ID: id, Status: node.Status, Reservation: node.Reservation, Power: "unknown"}
+	if out, err := l.XcatExec.Run(ctx, "", "rpower", id, "stat"); err == nil {
+		if _, v, ok := strings.Cut(strings.TrimSpace(string(out)), ": "); ok {
+			st.Power = v
+		}
+	}
+	ops, _ := l.ListOperations(ctx, id)
+	if len(ops) > 0 {
+		st.Operation = &ops[len(ops)-1]
+	}
+	return st, nil
+}
+
+// GetOperation returns one operation.
+func (l *Local) GetOperation(ctx context.Context, id string) (Operation, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	op, ok := l.ops[id]
+	if !ok {
+		return Operation{}, Errorf(ReasonNotFound, "", "no operation %s", id)
+	}
+	return *op, nil
+}
+
+// ListOperations returns the operations of node, or all of them, oldest first.
+func (l *Local) ListOperations(ctx context.Context, node string) ([]Operation, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []Operation
+	for _, op := range l.ops {
+		if node == "" || op.Node == node {
+			out = append(out, *op)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Created.Equal(out[j].Created) {
+			return out[i].ID < out[j].ID
+		}
+		return out[i].Created.Before(out[j].Created)
+	})
+	return out, nil
+}

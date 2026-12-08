@@ -51,6 +51,21 @@ func TestProvisionUsesNodesetAndRpower(t *testing.T) {
 	}
 }
 
+// With the guard installed, xcatd refuses nodeset and rpower on Kubernetes nodes from
+// root. They must run through XcatExec, which carries the xcat-k8s identity.
+func TestProvisionRunsXcatCommandsThroughXcatExec(t *testing.T) {
+	f, x := &fakeExec{}, &fakeExec{}
+	if err := (&Driver{Exec: f, XcatExec: x}).Provision(context.Background(), nodes()); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.calls) != 0 {
+		t.Fatalf("root ran %v", f.calls)
+	}
+	if len(x.calls) != 3 {
+		t.Fatalf("xcat identity ran %v", x.calls)
+	}
+}
+
 func TestProvisionRefusesNodeWithoutImage(t *testing.T) {
 	n := []xcat.Node{xcat.NodeFromObject(xcat.Object{Name: "x", Attrs: map[string]string{}})}
 	err := (&Driver{Exec: &fakeExec{}}).Provision(context.Background(), n)

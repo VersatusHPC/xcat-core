@@ -463,3 +463,7 @@ func (c *Client) Resume(ctx context.Context, id, owner string) (infra.Operation,
 	var op infra.Operation
 	return op, c.do(ctx, "POST", "/v1/nodes/"+esc(id)+"/resume", ownerBody{Owner: owner}, &op)
 }
+
+func (c *Client) ProvisionWithBootstrap(ctx context.Context, id, image, owner string, bootstrap []byte) (infra.Operation, error) {
+	return infra.Operation{}, infra.Errorf(infra.ReasonInternal, id, "not implemented")
+}

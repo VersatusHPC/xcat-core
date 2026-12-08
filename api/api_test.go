@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -58,6 +59,10 @@ func (f *fakeProvider) Release(ctx context.Context, id, owner string) error {
 func (f *fakeProvider) Provision(ctx context.Context, id, image, owner string) (infra.Operation, error) {
 	return infra.Operation{ID: "op-1", Node: id, Kind: "provision", Image: image, Owner: owner, State: infra.Pending},
 		f.rec(ctx, "provision "+id+" "+image+" "+owner)
+}
+func (f *fakeProvider) ProvisionWithBootstrap(ctx context.Context, id, image, owner string, b []byte) (infra.Operation, error) {
+	return infra.Operation{ID: "op-6", Node: id, Kind: "provision", Image: image, Owner: owner, State: infra.Pending},
+		f.rec(ctx, "provision "+id+" "+image+" "+owner+" bootstrap="+string(b))
 }
 func (f *fakeProvider) GetStatus(ctx context.Context, id string) (infra.NodeStatus, error) {
 	return infra.NodeStatus{ID: id, Power: "on"}, f.rec(ctx, "status "+id)
@@ -342,6 +347,28 @@ func TestReservationLimitAndLifecycleOperationsRoundTrip(t *testing.T) {
 		resp.Body.Close()
 		if resp.StatusCode != 202 || !strings.HasPrefix(resp.Header.Get("Location"), "/v1/operations/op-") {
 			t.Errorf("%s: status %d location %q", path, resp.StatusCode, resp.Header.Get("Location"))
+		}
+	}
+}
+
+// Bootstrap data travels in the provision request; a request without it stays a plain
+// provision.
+func TestProvisionCarriesBootstrapData(t *testing.T) {
+	p, c, audit, _ := setup(t)
+	ctx := context.Background()
+	if op, err := c.ProvisionWithBootstrap(ctx, "n1", "img", "A", []byte("#cloud-config\nruncmd: [k]\n")); err != nil || op.ID != "op-6" {
+		t.Fatalf("provision: %+v %v", op, err)
+	}
+	if _, err := c.Provision(ctx, "n1", "img", "A"); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.calls) != 2 || !strings.HasPrefix(p.calls[0], "provision n1 img A bootstrap=#cloud-config\nruncmd: [k]\n principal=") ||
+		strings.Contains(p.calls[1], "bootstrap=") {
+		t.Fatalf("calls = %q", p.calls)
+	}
+	for _, l := range audit.lines() {
+		if strings.Contains(fmt.Sprint(l), "cloud-config") {
+			t.Fatalf("bootstrap data in the audit log: %v", l)
 		}
 	}
 }

@@ -762,3 +762,94 @@ func TestResumeFinishesAnInterruptedWorkerOperation(t *testing.T) {
 	_, err = ev2.l.Resume(ev2.ctx, "w1", "A")
 	reason(t, err, ReasonInvalid) // nothing left to resume
 }
+
+// bootEnv returns an env whose n1 installs and boots like the pool provision test.
+func bootEnv(t *testing.T) *env {
+	ev := newEnv(t, "")
+	polls := 0
+	ev.xc.status = func(node string, n int) string {
+		if node != "n1" || ev.x.count("rpower n1 boot") == 0 {
+			return "booted"
+		}
+		polls++
+		if polls == 2 {
+			return "installing"
+		}
+		return "booted"
+	}
+	ev.l.Reserve(ev.ctx, "n1", "A", 0)
+	return ev
+}
+
+// The bootstrap data of a Cluster API machine carries join credentials. It goes to the
+// node over ssh as a cloud-init NoCloud seed, after the install, and is not kept in the
+// operation record.
+func TestProvisionDeliversBootstrapDataAsACloudInitSeed(t *testing.T) {
+	ev := bootEnv(t)
+	data := "#cloud-config\nruncmd: [kubeadm join secret-token]\n"
+	var seen string
+	var mode os.FileMode
+	ev.e.hook = func(argv string) {
+		f := strings.Fields(argv)
+		if f[0] != "scp" {
+			return
+		}
+		src := f[len(f)-2]
+		b, _ := os.ReadFile(src)
+		st, _ := os.Stat(src)
+		seen, mode = string(b), st.Mode().Perm()
+		t.Cleanup(func() {
+			if _, err := os.Stat(src); err == nil {
+				t.Errorf("bootstrap file %s left on the management node", src)
+			}
+		})
+	}
+	op, err := ev.l.ProvisionWithBootstrap(ev.ctx, "n1", "img2", "A", []byte(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if op = ev.wait(t, op.ID); op.State != Succeeded || op.Kind != "provision" {
+		t.Fatalf("op = %+v", op)
+	}
+	ev.x.inOrder(t, "nodeset n1 osimage=img2", "rpower n1 boot")
+	ev.e.inOrder(t, "n1 true", "n1 mkdir -m 700 -p /var/lib/cloud/seed/nocloud",
+		"n1:/var/lib/cloud/seed/nocloud/user-data", "cloud-init init")
+	if seen != data || mode != 0o600 {
+		t.Fatalf("copied %q mode %o", seen, mode)
+	}
+	var meta string
+	for _, c := range ev.e.list() {
+		if strings.Contains(c, "meta-data") {
+			meta = c
+		}
+	}
+	if !strings.Contains(meta, "instance-id: n1-"+op.ID) || !strings.Contains(meta, "local-hostname: n1") {
+		t.Fatalf("meta-data command: %q", meta)
+	}
+	files, _ := os.ReadDir(ev.dir + "/ops")
+	for _, f := range files {
+		if b, _ := os.ReadFile(ev.dir + "/ops/" + f.Name()); strings.Contains(string(b), "secret-token") {
+			t.Fatalf("bootstrap data kept in %s", f.Name())
+		}
+	}
+}
+
+func TestFailedBootstrapFailsTheProvision(t *testing.T) {
+	ev := bootEnv(t)
+	ev.e.on("cloud-init init", "", errors.New("exit status 1: cloud-init: command not found"))
+	op, _ := ev.l.ProvisionWithBootstrap(ev.ctx, "n1", "img2", "A", []byte("#cloud-config\n"))
+	op = ev.wait(t, op.ID)
+	if op.State != Failed || op.Error == nil || !strings.Contains(op.Error.Message, "cloud-init: command not found") {
+		t.Fatalf("op = %+v", op)
+	}
+}
+
+func TestBootstrapIsOnlyForPoolNodes(t *testing.T) {
+	ev := newEnv(t, "")
+	ev.l.Reserve(ev.ctx, "w1", "A", 0)
+	_, err := ev.l.ProvisionWithBootstrap(ev.ctx, "w1", "img2", "A", []byte("x"))
+	reason(t, err, ReasonInvalid)
+	if c := ev.x.list(); len(c) != 0 {
+		t.Fatalf("xCAT commands ran: %v", c)
+	}
+}

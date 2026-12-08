@@ -637,3 +637,8 @@ func (l *Local) Resume(ctx context.Context, id, owner string) (Operation, error)
 		return m.Resume(ctx, id)
 	})
 }
+
+// ProvisionWithBootstrap installs a pool node and runs bootstrap on it with cloud-init.
+func (l *Local) ProvisionWithBootstrap(ctx context.Context, id, image, owner string, bootstrap []byte) (Operation, error) {
+	return Operation{}, Errorf(ReasonInternal, id, "not implemented")
+}

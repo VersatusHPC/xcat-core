@@ -24,6 +24,9 @@ type Provider interface {
 	Reserve(ctx context.Context, id, owner string, ttl time.Duration) (reserve.Reservation, error)
 	Release(ctx context.Context, id, owner string) error
 	Provision(ctx context.Context, id, image, owner string) (Operation, error)
+	// ProvisionWithBootstrap is Provision for a pool node that also delivers bootstrap
+	// data (cloud-config, e.g. from the Cluster API kubeadm bootstrap provider).
+	ProvisionWithBootstrap(ctx context.Context, id, image, owner string, bootstrap []byte) (Operation, error)
 	GetStatus(ctx context.Context, id string) (NodeStatus, error)
 	SetPower(ctx context.Context, id string, state PowerState, owner string) (Operation, error)
 	Remove(ctx context.Context, id, owner string) (Operation, error)

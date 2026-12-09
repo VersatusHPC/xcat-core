@@ -298,6 +298,44 @@ func TestDeletedMachineReleasesItsNode(t *testing.T) {
 	}
 }
 
+// racingClient changes the XCATMachine on the server after each Get, as another
+// writer (the Machine controller, kubectl label) does between a read and a write.
+type racingClient struct {
+	client.Client
+	n int
+}
+
+func (c *racingClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if err := c.Client.Get(ctx, key, obj, opts...); err != nil {
+		return err
+	}
+	if _, ok := obj.(*v1.XCATMachine); ok {
+		c.n++
+		other := &v1.XCATMachine{}
+		if err := c.Client.Get(ctx, key, other); err != nil {
+			return err
+		}
+		other.Labels = map[string]string{"other-writer": fmt.Sprint(c.n)}
+		return c.Client.Update(ctx, other)
+	}
+	return nil
+}
+
+// A write from another client between the read and the write must not fail the
+// reconcile: the controller patches the fields it owns.
+func TestConcurrentChangeDoesNotFailTheReconcile(t *testing.T) {
+	w := newWorld(t, "#cloud-config\n", true)
+	w.r.Client = &racingClient{Client: k8s}
+	w.run(4)
+	xm := w.get()
+	if xm.Spec.ProviderID != "xcat:///n1" || !xm.Status.Ready || !hasFinalizer(xm) {
+		t.Fatalf("spec %+v status %+v finalizers %v", xm.Spec, xm.Status, xm.Finalizers)
+	}
+	if xm.Labels["other-writer"] == "" {
+		t.Fatalf("the other writer did not run: labels %v", xm.Labels)
+	}
+}
+
 func hasFinalizer(xm *v1.XCATMachine) bool {
 	for _, f := range xm.Finalizers {
 		if f == v1.Finalizer {

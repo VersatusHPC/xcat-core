@@ -727,12 +727,47 @@ func (l *Local) bootstrap(ctx context.Context, op *Operation, data []byte) error
 	if _, err := l.Exec.Run(ctx, "", "scp", append(opts, f.Name(), id+":"+nocloudSeed+"/user-data")...); err != nil {
 		return fmt.Errorf("bootstrap %s: copy: %w", id, err)
 	}
-	// A new instance-id makes cloud-init treat the seed as a new instance.
-	run := fmt.Sprintf("printf '%%s\\n' 'instance-id: %s-%s' 'local-hostname: %s' > %s/meta-data"+
+	// A new instance-id makes cloud-init treat the seed as a new instance. The kubelet
+	// gets its provider ID from ds.meta_data.provider_id in the bootstrap data.
+	run := fmt.Sprintf("printf '%%s\\n' 'instance-id: %s-%s' 'local-hostname: %s' 'provider-id: %s' > %s/meta-data"+
 		" && cloud-init clean --logs && cloud-init init --local && cloud-init init"+
-		" && cloud-init modules --mode=config && cloud-init modules --mode=final", id, op.ID, id, nocloudSeed)
+		" && cloud-init modules --mode=config && cloud-init modules --mode=final",
+		id, op.ID, id, ProviderID(id), nocloudSeed)
 	if err := ssh(run); err != nil {
-		return fmt.Errorf("bootstrap %s: cloud-init: %w", id, err)
+		return l.bootstrapFailed(ctx, id, opts, fmt.Sprintf("cloud-init: %v", err))
+	}
+	// Cluster API bootstrap data writes the sentinel only when it succeeds.
+	if err := ssh("test -f " + BootstrapSentinel); err != nil {
+		return l.bootstrapFailed(ctx, id, opts, "no "+BootstrapSentinel)
 	}
 	return nil
 }
+
+// A kubeadm bootstrap token, as kubeadm writes it.
+var bootstrapToken = regexp.MustCompile(`\b[a-z0-9]{6}\.[a-z0-9]{16}\b`)
+
+// bootstrapFailed adds the error lines of the node's cloud-init log to what. The
+// operation record is a file on the management node, so the tokens are removed.
+func (l *Local) bootstrapFailed(ctx context.Context, id string, opts []string, what string) error {
+	out, _ := l.Exec.Run(ctx, "", "ssh", append(opts, id, "tail -n 20 /var/log/cloud-init-output.log")...)
+	var lines []string
+	for _, ln := range strings.Split(string(out), "\n") {
+		if strings.Contains(strings.ToLower(ln), "error") {
+			lines = append(lines, bootstrapToken.ReplaceAllString(strings.TrimSpace(ln), "<redacted>"))
+		}
+	}
+	if len(lines) > 3 {
+		lines = lines[len(lines)-3:]
+	}
+	msg := fmt.Sprintf("bootstrap %s: %s; /var/log/cloud-init-output.log on the node", id, what)
+	if len(lines) > 0 {
+		msg += ": " + strings.Join(lines, " | ")
+	}
+	return Errorf(ReasonBootstrapFailed, id, "%s", msg)
+}
+
+// BootstrapSentinel is the file that Cluster API bootstrap data writes when it succeeds.
+const BootstrapSentinel = "/run/cluster-api/bootstrap-success.complete"
+
+// ProviderID is the Cluster API provider ID of an xCAT node.
+func ProviderID(node string) string { return "xcat:///" + node }

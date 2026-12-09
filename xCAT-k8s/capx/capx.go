@@ -89,7 +89,7 @@ func Owner(m *Machine) string {
 }
 
 // ProviderID is the Cluster API providerID of an xCAT node.
-func ProviderID(node string) string { return "xcat:///" + node }
+func ProviderID(node string) string { return infra.ProviderID(node) }
 
 func (r *Reconciler) wait() Result { return Result{RequeueAfter: r.Poll} }
 

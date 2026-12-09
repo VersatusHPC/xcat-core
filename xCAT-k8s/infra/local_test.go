@@ -844,6 +844,62 @@ func TestFailedBootstrapFailsTheProvision(t *testing.T) {
 	}
 }
 
+// Cluster API matches a Node to its Machine by spec.providerID. The kubelet reads it from
+// the bootstrap data, and the bootstrap data reads it from the NoCloud meta-data.
+func TestBootstrapMetaDataCarriesTheProviderID(t *testing.T) {
+	ev := bootEnv(t)
+	op, _ := ev.l.ProvisionWithBootstrap(ev.ctx, "n1", "img2", "A", []byte("#cloud-config\n"))
+	if op = ev.wait(t, op.ID); op.State != Succeeded {
+		t.Fatalf("op = %+v", op)
+	}
+	var meta string
+	for _, c := range ev.e.list() {
+		if strings.Contains(c, "meta-data") {
+			meta = c
+		}
+	}
+	if !strings.Contains(meta, "'provider-id: xcat:///n1'") {
+		t.Fatalf("meta-data command: %q", meta)
+	}
+}
+
+// The Cluster API bootstrap contract: bootstrap data writes the sentinel file when it
+// succeeds. kubeadm can fail while cloud-init still exits 0, so the sentinel decides.
+func TestBootstrapWithoutTheSentinelFailsTheProvision(t *testing.T) {
+	ev := bootEnv(t)
+	ev.e.on("test -f /run/cluster-api/bootstrap-success.complete", "", errors.New("exit status 1"))
+	op, _ := ev.l.ProvisionWithBootstrap(ev.ctx, "n1", "img2", "A", []byte("#cloud-config\n"))
+	op = ev.wait(t, op.ID)
+	if op.State != Failed || op.Error == nil || op.Error.Reason != ReasonBootstrapFailed ||
+		!strings.Contains(op.Error.Message, "no /run/cluster-api/bootstrap-success.complete") {
+		t.Fatalf("op = %+v", op)
+	}
+	ev.e.inOrder(t, "cloud-init modules --mode=final", "test -f /run/cluster-api/bootstrap-success.complete")
+}
+
+// A failed kubeadm leaves its reason in the node's cloud-init log. The operation error
+// carries the error lines, without the bootstrap token.
+func TestFailedBootstrapReportsTheNodeError(t *testing.T) {
+	ev := bootEnv(t)
+	ev.e.on("cloud-init init", "", errors.New("exit status 1"))
+	ev.e.on("tail -n 20 /var/log/cloud-init-output.log", "[preflight] Running pre-flight checks\n"+
+		"error execution phase preflight: none of the public keys \"sha256:00\" are pinned\n"+
+		"error: token abcdef.0123456789abcdef rejected\n"+
+		"Cloud-init v. 24.4 finished\n", nil)
+	op, _ := ev.l.ProvisionWithBootstrap(ev.ctx, "n1", "img2", "A", []byte("#cloud-config\n"))
+	op = ev.wait(t, op.ID)
+	if op.State != Failed || op.Error == nil || op.Error.Reason != ReasonBootstrapFailed {
+		t.Fatalf("op = %+v", op)
+	}
+	m := op.Error.Message
+	if !strings.Contains(m, "none of the public keys") || !strings.Contains(m, "token <redacted> rejected") {
+		t.Fatalf("message %q", m)
+	}
+	if strings.Contains(m, "0123456789abcdef") || strings.Contains(m, "pre-flight checks") || strings.Contains(m, "finished") {
+		t.Fatalf("message %q", m)
+	}
+}
+
 func TestBootstrapIsOnlyForPoolNodes(t *testing.T) {
 	ev := newEnv(t, "")
 	ev.l.Reserve(ev.ctx, "w1", "A", 0)

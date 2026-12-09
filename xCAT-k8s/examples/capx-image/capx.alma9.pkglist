@@ -1,0 +1,6 @@
+#INCLUDE:/opt/xcat/share/xcat/install/alma/compute.alma9.pkglist#
+cloud-init
+container-selinux
+conntrack-tools
+socat
+iptables-nft

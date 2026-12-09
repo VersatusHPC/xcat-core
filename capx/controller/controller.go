@@ -1,13 +1,22 @@
-// Package controller runs the capx reconciler for XCATMachine resources.
+// Package controller runs the capx reconciler for XCATMachine resources. It reads the
+// Cluster API Machine as an unstructured object, so it does not import Cluster API.
 package controller
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/VersatusHPC/xcat-k8s/capx"
+	v1 "github.com/VersatusHPC/xcat-k8s/capx/api/v1alpha1"
 )
 
 // Reconciler reconciles XCATMachine resources.
@@ -16,7 +25,120 @@ type Reconciler struct {
 	Capx   *capx.Reconciler
 }
 
-// Reconcile is a stub.
+// SetupWithManager registers the reconciler for XCATMachine.
+func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	return ctrl.NewControllerManagedBy(mgr).For(&v1.XCATMachine{}).Complete(r)
+}
+
+// owner returns the Cluster API Machine that owns xm, or nil.
+func (r *Reconciler) owner(ctx context.Context, xm *v1.XCATMachine) (*unstructured.Unstructured, error) {
+	for _, ref := range xm.OwnerReferences {
+		if ref.Kind != "Machine" || !strings.HasPrefix(ref.APIVersion, "cluster.x-k8s.io/") {
+			continue
+		}
+		m := &unstructured.Unstructured{}
+		m.SetAPIVersion(ref.APIVersion)
+		m.SetKind("Machine")
+		if err := r.Client.Get(ctx, types.NamespacedName{Namespace: xm.Namespace, Name: ref.Name}, m); err != nil {
+			return nil, err
+		}
+		return m, nil
+	}
+	return nil, nil
+}
+
+// bootstrap returns the bootstrap data of machine m, or nil when the bootstrap
+// provider has not written it yet.
+func (r *Reconciler) bootstrap(ctx context.Context, m *unstructured.Unstructured) ([]byte, error) {
+	name, _, _ := unstructured.NestedString(m.Object, "spec", "bootstrap", "dataSecretName")
+	if name == "" {
+		return nil, nil
+	}
+	s := &corev1.Secret{}
+	if err := r.Client.Get(ctx, types.NamespacedName{Namespace: m.GetNamespace(), Name: name}, s); err != nil {
+		return nil, err
+	}
+	v, ok := s.Data["value"]
+	if !ok {
+		return nil, fmt.Errorf("secret %s/%s has no key value", s.Namespace, name)
+	}
+	return v, nil
+}
+
+// Reconcile moves an XCATMachine one step through capx.Reconciler.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	return ctrl.Result{}, nil
+	xm := &v1.XCATMachine{}
+	if err := r.Client.Get(ctx, req.NamespacedName, xm); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	deleting := !xm.DeletionTimestamp.IsZero()
+	m, err := r.owner(ctx, xm)
+	if err != nil && !(deleting && apierrors.IsNotFound(err)) {
+		return ctrl.Result{}, err
+	}
+	if m == nil && !deleting {
+		return ctrl.Result{}, nil // the Machine controller sets the owner reference
+	}
+	if deleting && !controllerutil.ContainsFinalizer(xm, v1.Finalizer) {
+		return ctrl.Result{}, nil
+	}
+	if !deleting && controllerutil.AddFinalizer(xm, v1.Finalizer) {
+		// The finalizer is stored before the reservation, so a delete always releases.
+		if err := r.Client.Update(ctx, xm); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	cm := &capx.Machine{
+		Namespace: xm.Namespace, Name: xm.Name, UID: string(xm.UID),
+		Groups: xm.Spec.NodeSelector.Groups, Image: xm.Spec.OSImage, Cleanup: xm.Spec.Cleanup,
+		Deleting: deleting,
+		Status: capx.Status{
+			Node: xm.Status.Node, ProviderID: xm.Spec.ProviderID, Operation: xm.Status.Operation,
+			Phase: xm.Status.Phase, Ready: xm.Status.Ready,
+			FailureReason: xm.Status.FailureReason, FailureMessage: xm.Status.FailureMessage,
+		},
+	}
+	for _, a := range xm.Status.Addresses {
+		cm.Status.Addresses = append(cm.Status.Addresses, a.Address)
+	}
+	if m != nil {
+		cm.Cluster, _, _ = unstructured.NestedString(m.Object, "spec", "clusterName")
+		if !deleting {
+			if cm.Bootstrap, err = r.bootstrap(ctx, m); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+	}
+	res, rerr := r.Capx.Reconcile(ctx, cm)
+	if res.Done {
+		controllerutil.RemoveFinalizer(xm, v1.Finalizer)
+		return ctrl.Result{}, r.Client.Update(ctx, xm)
+	}
+	if err := r.write(ctx, xm, cm.Status); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: res.RequeueAfter}, rerr
+}
+
+// write stores s: spec.providerID, then the status subresource.
+func (r *Reconciler) write(ctx context.Context, xm *v1.XCATMachine, s capx.Status) error {
+	if s.ProviderID != "" && xm.Spec.ProviderID != s.ProviderID {
+		xm.Spec.ProviderID = s.ProviderID
+		if err := r.Client.Update(ctx, xm); err != nil {
+			return err
+		}
+	}
+	st := v1.XCATMachineStatus{
+		Ready: s.Ready, Node: s.Node, Operation: s.Operation, Phase: s.Phase,
+		FailureReason: s.FailureReason, FailureMessage: s.FailureMessage,
+	}
+	if s.Ready {
+		t := true
+		st.Initialization.Provisioned = &t
+	}
+	for _, a := range s.Addresses {
+		st.Addresses = append(st.Addresses, v1.MachineAddress{Type: "InternalIP", Address: a})
+	}
+	xm.Status = st
+	return r.Client.Status().Update(ctx, xm)
 }

@@ -1,0 +1,12 @@
+# The Cluster API core and kubeadm control-plane controllers read, clone and patch
+# infrastructure machines. Their ClusterRoles aggregate rules with this label.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: capx-aggregate-to-capi-manager
+  labels:
+    cluster.x-k8s.io/aggregate-to-manager: "true"
+rules:
+- apiGroups: [infrastructure.cluster.x-k8s.io]
+  resources: [xcatmachines, xcatmachinetemplates]
+  verbs: [get, list, watch, create, update, patch, delete]

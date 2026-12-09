@@ -17,35 +17,7 @@ use FindBin;
 use lib "$FindBin::Bin/../lib";
 use Test::More;
 
-use XCAT::Test::File qw(repo_path);
-
-#---
-
-=head3 shipped_presets
-
-    Descriptions: Read every debian/install file of the tree and return the source files
-                  that a package installs into a systemd system-preset directory.
-    Arguments:    none
-    Returns:      a list of absolute paths
-
-=cut
-
-#---
-sub shipped_presets {
-    my $root = repo_path('.');
-    my @presets;
-    foreach my $install ( glob("$root/*/debian/install") ) {
-        my $pkgdir = $install;
-        $pkgdir =~ s{/debian/install\z}{};
-        foreach my $line ( read_lines($install) ) {
-            next if $line =~ /^\s*(?:#|$)/;
-            my ( $src, $dest ) = split ' ', $line;
-            next unless defined($dest) && $dest =~ m{\A/?(?:usr/)?lib/systemd/system-preset/?\z};
-            push @presets, glob("$pkgdir/$src");
-        }
-    }
-    return @presets;
-}
+use XCAT::Test::File qw(debian_installed_files);
 
 #---
 
@@ -75,7 +47,7 @@ sub preset_action {
     return 'enable';
 }
 
-my @presets = shipped_presets();
+my @presets = debian_installed_files(qr{\A/?(?:usr/)?lib/systemd/system-preset/?\z});
 
 foreach my $unit (qw(isc-dhcp-server.service isc-dhcp-server6.service)) {
     is( preset_action( $unit, @presets ), 'disable',

@@ -1,4 +1,4 @@
-// Package v1alpha1 holds the XCATMachine and XCATMachineTemplate resources of the
+// Package v1alpha1 holds the XCATCluster, XCATMachine and XCATMachineTemplate resources of the
 // Cluster API infrastructure provider for xCAT (xcat-internal #462 Phase 4).
 package v1alpha1
 
@@ -13,7 +13,8 @@ var GroupVersion = schema.GroupVersion{Group: "infrastructure.cluster.x-k8s.io",
 
 // AddToScheme adds the types of this package to a scheme.
 func AddToScheme(s *runtime.Scheme) error {
-	s.AddKnownTypes(GroupVersion, &XCATMachine{}, &XCATMachineList{}, &XCATMachineTemplate{}, &XCATMachineTemplateList{})
+	s.AddKnownTypes(GroupVersion, &XCATMachine{}, &XCATMachineList{}, &XCATMachineTemplate{}, &XCATMachineTemplateList{},
+		&XCATCluster{}, &XCATClusterList{})
 	metav1.AddToGroupVersion(s, GroupVersion)
 	return nil
 }
@@ -98,4 +99,38 @@ type XCATMachineTemplateList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []XCATMachineTemplate `json:"items"`
+}
+
+// APIEndpoint is the address of the workload cluster API server.
+type APIEndpoint struct {
+	Host string `json:"host,omitempty"`
+	Port int32  `json:"port,omitempty"`
+}
+
+// XCATClusterSpec is the infrastructure of one workload cluster. xCAT has no load
+// balancer, so the user gives the control-plane endpoint.
+type XCATClusterSpec struct {
+	ControlPlaneEndpoint APIEndpoint `json:"controlPlaneEndpoint,omitempty"`
+}
+
+// XCATClusterStatus is the observed state.
+type XCATClusterStatus struct {
+	Initialization Initialization `json:"initialization,omitempty"`
+	Ready          bool           `json:"ready,omitempty"` // Cluster API v1beta1 contract
+	Phase          string         `json:"phase,omitempty"`
+}
+
+// XCATCluster is the infrastructure cluster of a Cluster API Cluster.
+type XCATCluster struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	Spec              XCATClusterSpec   `json:"spec,omitempty"`
+	Status            XCATClusterStatus `json:"status,omitempty"`
+}
+
+// XCATClusterList is a list of XCATCluster.
+type XCATClusterList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []XCATCluster `json:"items"`
 }

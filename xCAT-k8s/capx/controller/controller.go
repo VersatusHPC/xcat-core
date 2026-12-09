@@ -82,9 +82,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if deleting && !controllerutil.ContainsFinalizer(xm, v1.Finalizer) {
 		return ctrl.Result{}, nil
 	}
-	if !deleting && controllerutil.AddFinalizer(xm, v1.Finalizer) {
+	if !deleting && !controllerutil.ContainsFinalizer(xm, v1.Finalizer) {
 		// The finalizer is stored before the reservation, so a delete always releases.
-		if err := r.Client.Update(ctx, xm); err != nil {
+		base := xm.DeepCopy()
+		controllerutil.AddFinalizer(xm, v1.Finalizer)
+		if err := r.Client.Patch(ctx, xm, client.MergeFrom(base)); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -111,8 +113,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	res, rerr := r.Capx.Reconcile(ctx, cm)
 	if res.Done {
+		base := xm.DeepCopy()
 		controllerutil.RemoveFinalizer(xm, v1.Finalizer)
-		return ctrl.Result{}, r.Client.Update(ctx, xm)
+		return ctrl.Result{}, r.Client.Patch(ctx, xm, client.MergeFrom(base))
 	}
 	if err := r.write(ctx, xm, cm.Status); err != nil {
 		return ctrl.Result{}, err
@@ -120,14 +123,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	return ctrl.Result{RequeueAfter: res.RequeueAfter}, rerr
 }
 
-// write stores s: spec.providerID, then the status subresource.
+// write stores s: spec.providerID, then the status subresource. Merge patches carry
+// only the fields capx owns, so a change by another writer is no conflict.
 func (r *Reconciler) write(ctx context.Context, xm *v1.XCATMachine, s capx.Status) error {
 	if s.ProviderID != "" && xm.Spec.ProviderID != s.ProviderID {
+		base := xm.DeepCopy()
 		xm.Spec.ProviderID = s.ProviderID
-		if err := r.Client.Update(ctx, xm); err != nil {
+		if err := r.Client.Patch(ctx, xm, client.MergeFrom(base)); err != nil {
 			return err
 		}
 	}
+	base := xm.DeepCopy()
 	st := v1.XCATMachineStatus{
 		Ready: s.Ready, Node: s.Node, Operation: s.Operation, Phase: s.Phase,
 		FailureReason: s.FailureReason, FailureMessage: s.FailureMessage,
@@ -140,5 +146,5 @@ func (r *Reconciler) write(ctx context.Context, xm *v1.XCATMachine, s capx.Statu
 		st.Addresses = append(st.Addresses, v1.MachineAddress{Type: "InternalIP", Address: a})
 	}
 	xm.Status = st
-	return r.Client.Status().Update(ctx, xm)
+	return r.Client.Status().Patch(ctx, xm, client.MergeFrom(base))
 }

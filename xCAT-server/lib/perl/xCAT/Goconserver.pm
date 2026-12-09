@@ -18,6 +18,7 @@ use LWP;
 use JSON;
 use File::Path;
 use IO::Socket::SSL qw( SSL_VERIFY_PEER );
+use xCAT::GoconserverPolicy;
 
 my $go_api_port = 12429;
 my $go_cons_port = 12430;
@@ -25,6 +26,8 @@ my $bmc_cons_port = "2200";
 my $isSN = xCAT::Utils->isServiceNode();
 
 use constant CONSOLE_LOG_DIR => "/var/log/consoles";
+# The TLS files build_conf names. goconserver reads them once, at start.
+my @TLS_FILES = ('/etc/xcat/cert/server-cred.pem', '/etc/xcat/cert/ca.pem');
 use constant PRINT_FORMAT => "%-32s %-32s %s";
 unless (-d CONSOLE_LOG_DIR) {
     mkpath(CONSOLE_LOG_DIR, 0, 0755);
@@ -483,6 +486,34 @@ sub is_goconserver_running {
         return 0;
     }
     return 1;
+}
+
+#-------------------------------------------------------------------------------
+
+=head3  start_action
+        What must happen to goconserver before xCAT sends it a request
+
+    Returns:
+        'build'   - write the xCAT configuration, then restart goconserver
+        'restart' - restart goconserver
+        ''        - the running goconserver can serve the request
+    Globals:
+        none
+    Example:
+         my $action = xCAT::Goconserver::start_action();
+    Comments:
+        The decision is xCAT::GoconserverPolicy::start_action. This sub collects its inputs.
+
+=cut
+
+#-------------------------------------------------------------------------------
+sub start_action {
+    my $running = is_goconserver_running();
+    my $ready   = is_xcat_conf_ready();
+    my $etimes  = $running ? xCAT::Utils->runcmd("ps -C goconserver -o etimes=", -1) : '';
+    my $started = xCAT::GoconserverPolicy::started_at(time(), $etimes);
+    my @mtimes  = map { (stat($_))[9] } grep { -e $_ } @TLS_FILES;
+    return xCAT::GoconserverPolicy::start_action($running, $ready, $started, @mtimes);
 }
 
 #-------------------------------------------------------------------------------

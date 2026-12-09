@@ -260,6 +260,22 @@ func TestNodeSelectionHonoursGroupsAndOtherOwners(t *testing.T) {
 	}
 }
 
+// A Kubernetes node of the management cluster is in the selected groups and has no
+// reservation. The machine must not take it: only pool nodes take bootstrap data.
+func TestNodeSelectionSkipsKubernetesNodes(t *testing.T) {
+	cp := node("cp1", "", "all")
+	cp.Role = "control-plane"
+	f := newFake(cp, node("n1", "", "all"))
+	m := machine("m1", "c1", "all")
+	run(t, rec(f), m)
+	if m.Status.Node != "n1" {
+		t.Fatalf("node = %q, want n1", m.Status.Node)
+	}
+	if _, ok := f.res["cp1"]; ok {
+		t.Fatalf("control plane reserved: %v", f.res)
+	}
+}
+
 // Two controllers list the same free node before either reserves it. The reservation
 // decides: one machine gets the node, the other takes the next one or waits.
 func TestTwoControllersNeverGiveOneNodeToTwoMachines(t *testing.T) {

@@ -229,14 +229,17 @@ func (r *Reconciler) held(ctx context.Context, owner string) (string, error) {
 	return "", nil
 }
 
-// take reserves the first available node in the groups of m. A node that another
-// owner reserved after the list is skipped.
+// take reserves the first available pool node in the groups of m. A node that
+// another owner reserved after the list is skipped.
 func (r *Reconciler) take(ctx context.Context, m *Machine, owner string) (string, error) {
 	ns, err := r.Infra.ListNodes(ctx, infra.Filter{Groups: m.Groups, Available: true})
 	if err != nil {
 		return "", err
 	}
 	for _, n := range ns {
+		if n.Role != "" {
+			continue // a Kubernetes node is not a pool node
+		}
 		_, err := r.Infra.Reserve(ctx, n.ID, owner, r.TTL)
 		switch {
 		case err == nil:

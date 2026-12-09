@@ -1,0 +1,91 @@
+# A workload cluster on xCAT pool nodes: one kubeadm control plane and one worker.
+# The node selector groups pick the nodes; the control-plane endpoint is the address of
+# the one node in group capx-cp. The kubelet gets the provider ID from the NoCloud
+# meta-data that capx writes. The Cluster has no infrastructureRef yet (no XCATCluster),
+# so its InfrastructureReady condition stays Unknown. Flannel comes from the
+# ClusterResourceSet: kubectl -n capx-lab create configmap flannel --from-file=flannel.yaml
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: Cluster
+metadata:
+  name: c1
+  namespace: capx-lab
+  labels: {cni: flannel}
+spec:
+  clusterNetwork:
+    pods: {cidrBlocks: [10.244.0.0/16]}
+    services: {cidrBlocks: [10.96.0.0/12]}
+  controlPlaneEndpoint: {host: 192.168.141.22, port: 6443}
+  controlPlaneRef: {apiGroup: controlplane.cluster.x-k8s.io, kind: KubeadmControlPlane, name: c1-cp}
+---
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+kind: XCATMachineTemplate
+metadata: {name: c1-cp, namespace: capx-lab}
+spec:
+  template:
+    spec:
+      osImage: alma9.8-x86_64-install-capx
+      nodeSelector: {groups: [capx-cp]}
+---
+apiVersion: controlplane.cluster.x-k8s.io/v1beta2
+kind: KubeadmControlPlane
+metadata: {name: c1-cp, namespace: capx-lab}
+spec:
+  replicas: 1
+  version: v1.36.4
+  machineTemplate:
+    spec:
+      infrastructureRef: {apiGroup: infrastructure.cluster.x-k8s.io, kind: XCATMachineTemplate, name: c1-cp}
+  kubeadmConfigSpec:
+    initConfiguration:
+      nodeRegistration:
+        name: '{{ ds.meta_data.local_hostname }}'
+        kubeletExtraArgs:
+        - {name: provider-id, value: '{{ ds.meta_data.provider_id }}'}
+    joinConfiguration:
+      nodeRegistration:
+        name: '{{ ds.meta_data.local_hostname }}'
+        kubeletExtraArgs:
+        - {name: provider-id, value: '{{ ds.meta_data.provider_id }}'}
+---
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+kind: XCATMachineTemplate
+metadata: {name: c1-md, namespace: capx-lab}
+spec:
+  template:
+    spec:
+      osImage: alma9.8-x86_64-install-capx
+      nodeSelector: {groups: [capx-md]}
+---
+apiVersion: bootstrap.cluster.x-k8s.io/v1beta2
+kind: KubeadmConfigTemplate
+metadata: {name: c1-md, namespace: capx-lab}
+spec:
+  template:
+    spec:
+      joinConfiguration:
+        nodeRegistration:
+          name: '{{ ds.meta_data.local_hostname }}'
+          kubeletExtraArgs:
+          - {name: provider-id, value: '{{ ds.meta_data.provider_id }}'}
+---
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: MachineDeployment
+metadata: {name: c1-md, namespace: capx-lab}
+spec:
+  clusterName: c1
+  replicas: 1
+  template:
+    spec:
+      clusterName: c1
+      version: v1.36.4
+      bootstrap:
+        configRef: {apiGroup: bootstrap.cluster.x-k8s.io, kind: KubeadmConfigTemplate, name: c1-md}
+      infrastructureRef: {apiGroup: infrastructure.cluster.x-k8s.io, kind: XCATMachineTemplate, name: c1-md}
+---
+apiVersion: addons.cluster.x-k8s.io/v1beta2
+kind: ClusterResourceSet
+metadata: {name: flannel, namespace: capx-lab}
+spec:
+  clusterSelector: {matchLabels: {cni: flannel}}
+  resources:
+  - {kind: ConfigMap, name: flannel}

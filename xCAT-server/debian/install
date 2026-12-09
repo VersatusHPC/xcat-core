@@ -33,6 +33,7 @@ debian/xcatd.md5sum opt/xcat/share/xcat/scripts
 debian/xcatd-init-state opt/xcat/share/xcat/scripts
 etc/init.d/xcatd.service lib/systemd/system/
 etc/init.d/xcat-uftp-listener.service lib/systemd/system/
+etc/systemd/system-preset/80-xcat.preset lib/systemd/system-preset/
 xCAT-wsapi/* opt/xcat/ws/
 
 LICENSE.html opt/xcat/share/doc/packages/xCAT-server

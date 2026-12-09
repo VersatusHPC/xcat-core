@@ -35,6 +35,7 @@ debian/xcatd-init-state opt/xcat/share/xcat/scripts
 etc/init.d/xcatd.service lib/systemd/system/
 etc/init.d/xcat-uftp-listener.service lib/systemd/system/
 etc/systemd/system-preset/80-xcat.preset lib/systemd/system-preset/
+etc/systemd/system/isc-dhcp-server.service.d/xcat.conf lib/systemd/system/isc-dhcp-server.service.d/
 xCAT-wsapi/* opt/xcat/ws/
 
 LICENSE.html opt/xcat/share/doc/packages/xCAT-server

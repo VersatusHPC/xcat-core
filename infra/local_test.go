@@ -844,6 +844,38 @@ func TestFailedBootstrapFailsTheProvision(t *testing.T) {
 	}
 }
 
+// Cluster API matches a Node to its Machine by spec.providerID. The kubelet reads it from
+// the bootstrap data, and the bootstrap data reads it from the NoCloud meta-data.
+func TestBootstrapMetaDataCarriesTheProviderID(t *testing.T) {
+	ev := bootEnv(t)
+	op, _ := ev.l.ProvisionWithBootstrap(ev.ctx, "n1", "img2", "A", []byte("#cloud-config\n"))
+	if op = ev.wait(t, op.ID); op.State != Succeeded {
+		t.Fatalf("op = %+v", op)
+	}
+	var meta string
+	for _, c := range ev.e.list() {
+		if strings.Contains(c, "meta-data") {
+			meta = c
+		}
+	}
+	if !strings.Contains(meta, "'provider-id: xcat:///n1'") {
+		t.Fatalf("meta-data command: %q", meta)
+	}
+}
+
+// The Cluster API bootstrap contract: bootstrap data writes the sentinel file when it
+// succeeds. kubeadm can fail while cloud-init still exits 0, so the sentinel decides.
+func TestBootstrapWithoutTheSentinelFailsTheProvision(t *testing.T) {
+	ev := bootEnv(t)
+	ev.e.on("test -f /run/cluster-api/bootstrap-success.complete", "", errors.New("exit status 1"))
+	op, _ := ev.l.ProvisionWithBootstrap(ev.ctx, "n1", "img2", "A", []byte("#cloud-config\n"))
+	op = ev.wait(t, op.ID)
+	if op.State != Failed || op.Error == nil || !strings.Contains(op.Error.Message, "no /run/cluster-api/bootstrap-success.complete") {
+		t.Fatalf("op = %+v", op)
+	}
+	ev.e.inOrder(t, "cloud-init modules --mode=final", "test -f /run/cluster-api/bootstrap-success.complete")
+}
+
 func TestBootstrapIsOnlyForPoolNodes(t *testing.T) {
 	ev := newEnv(t, "")
 	ev.l.Reserve(ev.ctx, "w1", "A", 0)

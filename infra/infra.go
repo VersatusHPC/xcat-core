@@ -123,6 +123,7 @@ const (
 	ReasonUnsafe          = "Unsafe"
 	ReasonIdempotency     = "IdempotencyKeyReused"
 	ReasonInternal        = "Internal"
+	ReasonBootstrapFailed = "BootstrapFailed" // the bootstrap data did not complete on the node
 )
 
 // Error is a structured error. Reason is stable; Message is for people.

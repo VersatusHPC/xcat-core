@@ -142,10 +142,17 @@ sub signal_cases {
     return;
 }
 
+# SIGKILL to the group returns before the kernel finishes the exit of a process that is
+# not our child, so poll for a bounded time. The fixture child sleeps 20 seconds.
 sub stopped {
     my ($pid) = @_;
-    my $result = xCAT::FreeBSDPkg::run_command(['/bin/ps', '-o', 'stat=', '-p', $pid], timeout => 2);
-    return $result->{exitcode} != 0 || $result->{stdout} =~ /\A\s*Z/x;
+    my $deadline = time() + 2;
+    while (1) {
+        my $result = xCAT::FreeBSDPkg::run_command(['/bin/ps', '-o', 'stat=', '-p', $pid], timeout => 2);
+        return 1 if $result->{exitcode} != 0 || $result->{stdout} =~ /\A\s*Z/x;
+        return 0 if time() >= $deadline;
+        sleep(0.05);
+    }
 }
 
 sub cleanup_descendant {

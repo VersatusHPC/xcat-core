@@ -370,6 +370,19 @@ sub bound_cases {
     return;
 }
 
+# SIGKILL to the group returns before the kernel finishes the exit of a process that is
+# not our child, so poll for a bounded time. The fixture child sleeps 20 seconds.
+sub stopped {
+    my ($pid) = @_;
+    my $deadline = time() + 2;
+    while (1) {
+        my $result = xCAT::FreeBSDPkg::run_command(['/bin/ps', '-o', 'stat=', '-p', $pid], timeout => 2);
+        return 1 if $result->{exitcode} != 0 || $result->{stdout} =~ /\A\s*Z/x;
+        return 0 if time() >= $deadline;
+        sleep(0.05);
+    }
+}
+
 sub descendant_cases {
     for my $closed (0, 1) {
         fixture(1);
@@ -389,14 +402,15 @@ sub descendant_cases {
         my $pid = read_file($witness);
         chomp($pid);
         croak 'Invalid fixture child identity' unless $pid =~ /\A[1-9][0-9]*\z/x && $pid != $$;
-        my $status = xCAT::FreeBSDPkg::run_command(['/bin/ps', '-o', 'stat=', '-p', $pid], timeout => 2);
-        my $stopped = $status->{exitcode} != 0 || $status->{stdout} =~ /\A\s*Z/x;
+        my $stopped = stopped($pid);
         if (!$stopped) {
             my $group = -$outcome->{cleanup}{target};
             my $process = xCAT::FreeBSDPkg::run_command(['/bin/ps', '-o', 'pgid=', '-p', $pid], timeout => 2);
-            croak 'Refusing cleanup outside fixture group' unless $process->{exitcode} == 0
-              && $process->{stdout} =~ /\A\s*\Q$group\E\s*\z/x;
-            kill('KILL', $pid) or croak $!;
+            if ($process->{exitcode} == 0) {
+                croak 'Refusing cleanup outside fixture group'
+                  unless $process->{stdout} =~ /\A\s*\Q$group\E\s*\z/x;
+                kill('KILL', $pid) or croak $!;
+            }
         }
         ok($stopped, $closed ? 'closed-FD child is stopped before capture returns' : 'pipe-holder child is stopped on failed capture');
         is($outcome->{streams_complete}, $closed ? 1 : 0, 'capture records actual stream completion separately');

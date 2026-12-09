@@ -10,6 +10,7 @@ use Storable qw(dclone);
 use Sys::Syslog;
 use File::Temp qw/tempdir/;
 use xCAT::Table;
+use xCAT::FIPS;
 use xCAT::MediaPerms;
 use xCAT::Utils;
 use xCAT::SvrUtils;
@@ -1214,7 +1215,8 @@ sub mkinstall {
                     if (!$linuximagetab) {
                         $linuximagetab = xCAT::Table->new('linuximage', -create => 1);
                     }
-                    (my $ref1) = $linuximagetab->getAttribs({ imagename => $imagename }, 'template', 'pkgdir', 'pkglist', 'partitionfile');
+                    (my $ref1) = $linuximagetab->getAttribs({ imagename => $imagename }, 'template', 'pkgdir', 'pkglist', 'partitionfile', 'fips');
+                    $img_hash{$imagename}->{fips} = $ref1->{'fips'} if $ref1;
                     if ($ref1) {
                         if ($ref1->{'template'}) {
                             $img_hash{$imagename}->{template} = $ref1->{'template'};
@@ -1275,6 +1277,11 @@ sub mkinstall {
             }
 
             my $ph = $img_hash{$imagename};
+            my (undef, $fips_error) = xCAT::FIPS->kcmdline_fips($ph->{fips}, $ph->{osver}, $ph->{osarch}, $ph->{provmethod});
+            if ($fips_error) {
+                xCAT::MsgUtils->report_node_error($callback, $node, "osimage $imagename has fips set: $fips_error");
+                next;
+            }
             $os            = $ph->{osver};
             $arch          = $ph->{osarch};
             $profile       = $ph->{profile};
@@ -1749,7 +1756,8 @@ sub mknetboot
                     if (!$linuximagetab) {
                         $linuximagetab = xCAT::Table->new('linuximage', -create => 1);
                     }
-                    (my $ref1) = $linuximagetab->getAttribs({ imagename => $imagename }, 'rootimgdir', 'rootimgchecksum', 'rootimgtransport', 'addkcmdline');
+                    (my $ref1) = $linuximagetab->getAttribs({ imagename => $imagename }, 'rootimgdir', 'rootimgchecksum', 'rootimgtransport', 'addkcmdline', 'fips');
+                    $img_hash{$imagename}->{fips} = $ref1->{'fips'} if $ref1;
                     if (($ref1) && ($ref1->{'rootimgdir'})) {
                         $img_hash{$imagename}->{rootimgdir} = $ref1->{'rootimgdir'};
                     }
@@ -1772,6 +1780,11 @@ sub mknetboot
                 }
             }
             my $ph = $img_hash{$imagename};
+            my (undef, $fips_error) = xCAT::FIPS->kcmdline_fips($ph->{fips}, $ph->{osver}, $ph->{osarch}, $ph->{provmethod});
+            if ($fips_error) {
+                xCAT::MsgUtils->report_node_error($callback, $node, "osimage $imagename has fips set: $fips_error");
+                next;
+            }
             $osver   = $ph->{osver};
             $arch    = $ph->{osarch};
             $profile = $ph->{profile};

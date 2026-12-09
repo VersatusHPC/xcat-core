@@ -1,8 +1,8 @@
 # A workload cluster on xCAT pool nodes: one kubeadm control plane and one worker.
 # The node selector groups pick the nodes; the control-plane endpoint is the address of
 # the one node in group capx-cp. The kubelet gets the provider ID from the NoCloud
-# meta-data that capx writes. The Cluster has no infrastructureRef yet (no XCATCluster),
-# so its InfrastructureReady condition stays Unknown. Flannel comes from the
+# meta-data that capx writes. The XCATCluster carries the endpoint: xCAT has no load
+# balancer, so the endpoint is a node address. Flannel comes from the
 # ClusterResourceSet: kubectl -n capx-lab create configmap flannel --from-file=flannel.yaml
 apiVersion: cluster.x-k8s.io/v1beta2
 kind: Cluster
@@ -14,8 +14,14 @@ spec:
   clusterNetwork:
     pods: {cidrBlocks: [10.244.0.0/16]}
     services: {cidrBlocks: [10.96.0.0/12]}
-  controlPlaneEndpoint: {host: 192.168.141.22, port: 6443}
   controlPlaneRef: {apiGroup: controlplane.cluster.x-k8s.io, kind: KubeadmControlPlane, name: c1-cp}
+  infrastructureRef: {apiGroup: infrastructure.cluster.x-k8s.io, kind: XCATCluster, name: c1}
+---
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+kind: XCATCluster
+metadata: {name: c1, namespace: capx-lab}
+spec:
+  controlPlaneEndpoint: {host: 192.168.141.22, port: 6443}
 ---
 apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
 kind: XCATMachineTemplate

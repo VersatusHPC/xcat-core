@@ -1,4 +1,4 @@
-// Command capx-controller runs the XCATMachine controller (xcat-internal #462 Phase 4).
+// Command capx-controller runs the XCATCluster and XCATMachine controllers (xcat-internal #462 Phase 4).
 // It talks to the management cluster with a kubeconfig and to the xCAT infrastructure
 // API with a bearer token.
 package main
@@ -80,6 +80,9 @@ func run(url, tokenFile, caFile, serverName string, ttl, poll time.Duration, lea
 	}
 	r := &controller.Reconciler{Client: mgr.GetClient(), Capx: &capx.Reconciler{Infra: c, TTL: ttl, Poll: poll}}
 	if err := r.SetupWithManager(mgr); err != nil {
+		return err
+	}
+	if err := (&controller.ClusterReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return err
 	}
 	return mgr.Start(ctrl.SetupSignalHandler())

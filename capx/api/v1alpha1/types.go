@@ -1,0 +1,101 @@
+// Package v1alpha1 holds the XCATMachine and XCATMachineTemplate resources of the
+// Cluster API infrastructure provider for xCAT (xcat-internal #462 Phase 4).
+package v1alpha1
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+)
+
+// GroupVersion is the API group of Cluster API infrastructure providers.
+var GroupVersion = schema.GroupVersion{Group: "infrastructure.cluster.x-k8s.io", Version: "v1alpha1"}
+
+// AddToScheme adds the types of this package to a scheme.
+func AddToScheme(s *runtime.Scheme) error {
+	s.AddKnownTypes(GroupVersion, &XCATMachine{}, &XCATMachineList{}, &XCATMachineTemplate{}, &XCATMachineTemplateList{})
+	metav1.AddToGroupVersion(s, GroupVersion)
+	return nil
+}
+
+// Finalizer keeps an XCATMachine until its node is released.
+const Finalizer = "xcatmachine.infrastructure.cluster.x-k8s.io"
+
+// XCATMachineSpec selects and installs one xCAT node.
+type XCATMachineSpec struct {
+	// ProviderID is xcat:///<node>, set when the node is provisioned.
+	ProviderID string `json:"providerID,omitempty"`
+	// NodeSelector selects the node by xCAT group: the node must be in every group.
+	NodeSelector NodeSelector `json:"nodeSelector,omitempty"`
+	// OSImage is the xCAT osimage to install.
+	OSImage string `json:"osImage"`
+	// Cleanup is PowerOff (default) or Release.
+	Cleanup string `json:"cleanup,omitempty"`
+}
+
+// NodeSelector selects xCAT nodes.
+type NodeSelector struct {
+	Groups []string `json:"groups,omitempty"`
+}
+
+// MachineAddress is an address of the node, in the Cluster API form.
+type MachineAddress struct {
+	Type    string `json:"type"`
+	Address string `json:"address"`
+}
+
+// Initialization is the Cluster API v1beta2 contract field.
+type Initialization struct {
+	Provisioned *bool `json:"provisioned,omitempty"`
+}
+
+// XCATMachineStatus is the observed state.
+type XCATMachineStatus struct {
+	Initialization Initialization   `json:"initialization,omitempty"`
+	Ready          bool             `json:"ready,omitempty"` // Cluster API v1beta1 contract
+	Addresses      []MachineAddress `json:"addresses,omitempty"`
+	Node           string           `json:"node,omitempty"`
+	Operation      string           `json:"operation,omitempty"`
+	Phase          string           `json:"phase,omitempty"`
+	FailureReason  string           `json:"failureReason,omitempty"`
+	FailureMessage string           `json:"failureMessage,omitempty"`
+}
+
+// XCATMachine is one physical machine that xCAT installs for Cluster API.
+type XCATMachine struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	Spec              XCATMachineSpec   `json:"spec,omitempty"`
+	Status            XCATMachineStatus `json:"status,omitempty"`
+}
+
+// XCATMachineList is a list of XCATMachine.
+type XCATMachineList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []XCATMachine `json:"items"`
+}
+
+// XCATMachineTemplate is the template of a MachineDeployment or a control plane.
+type XCATMachineTemplate struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	Spec              XCATMachineTemplateSpec `json:"spec,omitempty"`
+}
+
+// XCATMachineTemplateSpec holds the machine template.
+type XCATMachineTemplateSpec struct {
+	Template XCATMachineTemplateResource `json:"template"`
+}
+
+// XCATMachineTemplateResource is the template body.
+type XCATMachineTemplateResource struct {
+	Spec XCATMachineSpec `json:"spec"`
+}
+
+// XCATMachineTemplateList is a list of XCATMachineTemplate.
+type XCATMachineTemplateList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []XCATMachineTemplate `json:"items"`
+}

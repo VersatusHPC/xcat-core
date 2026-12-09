@@ -1,0 +1,18 @@
+# A minimal Cluster API Machine CRD for envtest: the controller reads Machines as
+# unstructured objects, so the schema keeps every field.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: machines.cluster.x-k8s.io
+spec:
+  group: cluster.x-k8s.io
+  scope: Namespaced
+  names: {kind: Machine, listKind: MachineList, plural: machines, singular: machine}
+  versions:
+  - name: v1beta2
+    served: true
+    storage: true
+    schema:
+      openAPIV3Schema:
+        type: object
+        x-kubernetes-preserve-unknown-fields: true

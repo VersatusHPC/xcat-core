@@ -5577,6 +5577,8 @@ sub restart_dhcpd
             system("chmod a+r /etc/dhcp3/dhcpd.conf");
         }
     }
+    # The Debian and Ubuntu debs keep the unit disabled until a subnet exists (80-xcat.preset).
+    xCAT::Utils->enableservice("dhcp");
     return xCAT::Utils->restartservice("dhcp");
 }
 

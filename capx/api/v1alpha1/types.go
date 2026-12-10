@@ -19,10 +19,12 @@ func AddToScheme(s *runtime.Scheme) error {
 	return nil
 }
 
-// Finalizer keeps an XCATMachine until its node is released.
-const Finalizer = "xcatmachine.infrastructure.cluster.x-k8s.io"
+// Finalizer keeps an XCATMachine until its node is released. The API server wants a
+// path in a finalizer name.
+const Finalizer = "infrastructure.cluster.x-k8s.io/xcatmachine"
 
-// LegacyFinalizer is the finalizer name of earlier capx builds.
+// LegacyFinalizer is the finalizer name of earlier capx builds. The controller
+// replaces it, and a delete honours it.
 const LegacyFinalizer = "xcatmachine.infrastructure.cluster.x-k8s.io"
 
 // XCATMachineSpec selects and installs one xCAT node.

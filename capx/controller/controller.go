@@ -79,12 +79,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if m == nil && !deleting {
 		return ctrl.Result{}, nil // the Machine controller sets the owner reference
 	}
-	if deleting && !controllerutil.ContainsFinalizer(xm, v1.Finalizer) {
+	legacy := controllerutil.ContainsFinalizer(xm, v1.LegacyFinalizer)
+	if deleting && !legacy && !controllerutil.ContainsFinalizer(xm, v1.Finalizer) {
 		return ctrl.Result{}, nil
 	}
-	if !deleting && !controllerutil.ContainsFinalizer(xm, v1.Finalizer) {
+	if !deleting && (legacy || !controllerutil.ContainsFinalizer(xm, v1.Finalizer)) {
 		// The finalizer is stored before the reservation, so a delete always releases.
 		base := xm.DeepCopy()
+		controllerutil.RemoveFinalizer(xm, v1.LegacyFinalizer)
 		controllerutil.AddFinalizer(xm, v1.Finalizer)
 		if err := r.Client.Patch(ctx, xm, client.MergeFrom(base)); err != nil {
 			return ctrl.Result{}, err
@@ -115,6 +117,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if res.Done {
 		base := xm.DeepCopy()
 		controllerutil.RemoveFinalizer(xm, v1.Finalizer)
+		controllerutil.RemoveFinalizer(xm, v1.LegacyFinalizer)
 		return ctrl.Result{}, r.Client.Patch(ctx, xm, client.MergeFrom(base))
 	}
 	if err := r.write(ctx, xm, cm.Status); err != nil {

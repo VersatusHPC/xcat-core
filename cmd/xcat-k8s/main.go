@@ -71,6 +71,7 @@ type opts struct {
 	tokens      string
 	provTries   int
 	shutTries   int
+	hybrid      string
 	resTTL      time.Duration
 }
 
@@ -84,6 +85,7 @@ func main() {
 	var o opts
 	fs.StringVar(&o.cfg.ControlPlaneGroup, "cp-group", "k8s-cp", "xCAT group of the control-plane nodes")
 	fs.StringVar(&o.cfg.WorkerGroup, "worker-group", "k8s-worker", "xCAT group of the worker nodes")
+	fs.StringVar(&o.hybrid, "hybrid-group", "slurm-hybrid", "xCAT group of the workers that also run slurmd; maintenance drains them in Slurm first (scontrol on this host)")
 	fs.StringVar(&o.cfg.PodsSubnet, "pods-subnet", inventory.DefaultPodsSubnet, "kube_pods_subnet")
 	fs.StringVar(&o.cfg.ServiceSubnet, "service-subnet", inventory.DefaultServiceSubnet, "kube_service_addresses")
 	fs.StringVar(&o.out, "o", "inventory/xcat/inventory.ini", "inventory file to write")
@@ -205,7 +207,7 @@ func dispatch(ctx context.Context, cmd string, o opts) error {
 	newManager := func(log io.Writer) *lifecycle.Manager {
 		m := &lifecycle.Manager{
 			Exec: workflow.LocalExec{}, XcatExec: xex, AnsibleExec: workflow.LocalExec{Stream: true, Out: log}, Nodes: client,
-			CPGroup: o.cfg.ControlPlaneGroup, WorkerGroup: o.cfg.WorkerGroup, StateDir: o.stateDir,
+			CPGroup: o.cfg.ControlPlaneGroup, WorkerGroup: o.cfg.WorkerGroup, HybridGroup: o.hybrid, StateDir: o.stateDir,
 			KubesprayDir: o.kubespray, Ansible: o.ansible, Inventory: o.out,
 			WriteInventory: func(context.Context) error { return writeInv() },
 			DrainTimeout:   o.drain, Tries: o.tries, Interval: o.interval, MaxActive: o.maxActive,

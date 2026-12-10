@@ -74,3 +74,32 @@ clusterctl describe cluster c1 -n capx-lab
 - Replace: a MachineHealthCheck on `c1-md` deletes an unhealthy machine. capx powers the
   node off and releases it, and the new machine takes the next free node.
 - Delete: `kubectl -n capx-lab delete cluster c1` powers off and releases every node.
+
+## 5. A rolling Kubernetes upgrade
+
+`c3.yaml` is a cluster whose control plane can move. A rolling upgrade replaces each
+machine with a new one on another node, so the endpoint of `c1.yaml` (a node address)
+stops working when the control-plane machine moves. In `c3.yaml` the endpoint is a
+virtual IP that kube-vip holds on the active control-plane node (ARP mode). Choose the
+VIP on the provision network, out of the DHCP range.
+
+Each Kubernetes version has its own osimage: the kubelet and kubeadm come from the
+otherpkgs repo of the image (`../capx-image/README.md`, one repo directory per version).
+The machine template names the image; the KubeadmControlPlane and the MachineDeployment
+name the version.
+
+```
+kubectl apply -f c3-upgrade-v1.36.8.yaml
+kubectl -n capx-lab patch kubeadmcontrolplane c3-cp --type merge -p \
+  '{"spec":{"version":"v1.36.8","machineTemplate":{"spec":{"infrastructureRef":
+    {"apiGroup":"infrastructure.cluster.x-k8s.io","kind":"XCATMachineTemplate","name":"c3-cp-v1.36.8"}}}}}'
+# when the control plane is done:
+kubectl -n capx-lab patch machinedeployment c3-md --type merge -p \
+  '{"spec":{"template":{"spec":{"version":"v1.36.8","infrastructureRef":
+    {"apiGroup":"infrastructure.cluster.x-k8s.io","kind":"XCATMachineTemplate","name":"c3-md-v1.36.8"}}}}}'
+```
+
+- Each rollout adds one machine before it deletes one (surge 1), so it needs one free
+  pool node in the groups of the template. With no free node the new machine stays
+  `Pending` and the rollout waits.
+- The deleted machine's node is powered off and released, and the next rollout can use it.

@@ -34,3 +34,23 @@ ID from the NoCloud meta-data: `{{ ds.meta_data.local_hostname }}` and
 `{{ ds.meta_data.provider_id }}`. It must write
 `/run/cluster-api/bootstrap-success.complete` when it succeeds.
 `kubeadm-bootstrap.py` writes such data for a lab test.
+
+## A second Kubernetes version
+
+One osimage per version. For 1.36.8 (`p4-c4-img.sh` on the lab MN):
+
+```
+V=1.36.8 B=/install/post/otherpkgs/alma9.8/x86_64
+mkdir -p $B/capx-k8s-$V && cd $B/capx-k8s-$V
+dnf download --disablerepo='*' --repofrompath=k8s,https://pkgs.k8s.io/core:/stable:/v1.36/rpm/ \
+  --arch x86_64 kubelet-$V kubeadm-$V kubectl-$V
+cp -p ../capx-k8s/{containerd.io,cri-tools,kubernetes-cni}-*.rpm . && createrepo_c .
+cp capx.alma9.v$V.otherpkgs.pkglist /install/custom/install/alma/
+lsdef -t osimage alma9.8-x86_64-install-capx -z \
+  | sed "s/^alma9.8-x86_64-install-capx:/alma9.8-x86_64-install-capx-v$V:/; \
+         s#otherpkglist=.*#otherpkglist=/install/custom/install/alma/capx.alma9.v$V.otherpkgs.pkglist#" \
+  | mkdef -z
+```
+
+A separate repo directory per version keeps the version fixed: with two versions in one
+repo, `otherpkgs` installs the newest.

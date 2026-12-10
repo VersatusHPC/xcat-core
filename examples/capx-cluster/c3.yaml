@@ -1,0 +1,169 @@
+# A workload cluster whose control plane can move between pool nodes: the endpoint is
+# a virtual IP that kube-vip holds on the active control-plane node (ARP mode). A rolling
+# upgrade replaces the control-plane machine, so a node address cannot be the endpoint.
+# One osimage per Kubernetes version: the machine template names the image, the
+# KubeadmControlPlane and the MachineDeployment name the version.
+# The VIP must be on the provision network and out of the DHCP range.
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: Cluster
+metadata:
+  name: c3
+  namespace: capx-lab
+  labels: {cni: flannel}
+spec:
+  clusterNetwork:
+    pods: {cidrBlocks: [10.244.0.0/16]}
+    services: {cidrBlocks: [10.96.0.0/12]}
+  controlPlaneRef: {apiGroup: controlplane.cluster.x-k8s.io, kind: KubeadmControlPlane, name: c3-cp}
+  infrastructureRef: {apiGroup: infrastructure.cluster.x-k8s.io, kind: XCATCluster, name: c3}
+---
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+kind: XCATCluster
+metadata: {name: c3, namespace: capx-lab}
+spec:
+  controlPlaneEndpoint: {host: 192.168.141.30, port: 6443}
+---
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+kind: XCATMachineTemplate
+metadata: {name: c3-cp-v1.36.4, namespace: capx-lab}
+spec:
+  template:
+    spec:
+      osImage: alma9.8-x86_64-install-capx
+      nodeSelector: {groups: [capx-cp]}
+---
+apiVersion: controlplane.cluster.x-k8s.io/v1beta2
+kind: KubeadmControlPlane
+metadata: {name: c3-cp, namespace: capx-lab}
+spec:
+  replicas: 1
+  version: v1.36.4
+  machineTemplate:
+    spec:
+      infrastructureRef: {apiGroup: infrastructure.cluster.x-k8s.io, kind: XCATMachineTemplate, name: c3-cp-v1.36.4}
+  kubeadmConfigSpec:
+    files:
+    - path: /etc/kubernetes/manifests/kube-vip.yaml
+      owner: root:root
+      permissions: "0644"
+      content: |
+        apiVersion: v1
+        kind: Pod
+        metadata:
+          name: kube-vip
+          namespace: kube-system
+        spec:
+          containers:
+          - args:
+            - manager
+            env:
+            - name: vip_arp
+              value: "true"
+            - name: port
+              value: "6443"
+            - name: vip_nodename
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: vip_interface
+              value: ens3
+            - name: vip_subnet
+              value: "32"
+            - name: dns_mode
+              value: first
+            - name: dhcp_mode
+              value: ipv4
+            - name: cp_enable
+              value: "true"
+            - name: cp_namespace
+              value: kube-system
+            - name: vip_leaderelection
+              value: "true"
+            - name: vip_leasename
+              value: plndr-cp-lock
+            - name: vip_leaseduration
+              value: "15"
+            - name: vip_renewdeadline
+              value: "10"
+            - name: vip_retryperiod
+              value: "2"
+            - name: address
+              value: 192.168.141.30
+            - name: prometheus_server
+              value: :2112
+            image: ghcr.io/kube-vip/kube-vip:v1.3.2
+            imagePullPolicy: IfNotPresent
+            name: kube-vip
+            resources: {}
+            securityContext:
+              capabilities:
+                add:
+                - NET_ADMIN
+                - NET_RAW
+                drop:
+                - ALL
+            volumeMounts:
+            - mountPath: /etc/kubernetes/admin.conf
+              name: kubeconfig
+          hostAliases:
+          - hostnames:
+            - kubernetes
+            ip: 127.0.0.1
+          hostNetwork: true
+          volumes:
+          - hostPath:
+              path: /etc/kubernetes/admin.conf
+            name: kubeconfig
+        status: {}
+    # kubeadm init gives admin.conf its rights only after the API is up, and the API
+    # endpoint is the VIP: kube-vip uses super-admin.conf during init. A join has no
+    # /run/kubeadm/kubeadm.yaml.
+    preKubeadmCommands:
+    - "if [ -f /run/kubeadm/kubeadm.yaml ]; then sed -i 's#path: /etc/kubernetes/admin.conf#path: /etc/kubernetes/super-admin.conf#' /etc/kubernetes/manifests/kube-vip.yaml; fi"
+    postKubeadmCommands:
+    - "if [ -f /run/kubeadm/kubeadm.yaml ]; then sed -i 's#path: /etc/kubernetes/super-admin.conf#path: /etc/kubernetes/admin.conf#' /etc/kubernetes/manifests/kube-vip.yaml; fi"
+    initConfiguration:
+      nodeRegistration:
+        name: '{{ ds.meta_data.local_hostname }}'
+        kubeletExtraArgs:
+        - {name: provider-id, value: '{{ ds.meta_data.provider_id }}'}
+    joinConfiguration:
+      nodeRegistration:
+        name: '{{ ds.meta_data.local_hostname }}'
+        kubeletExtraArgs:
+        - {name: provider-id, value: '{{ ds.meta_data.provider_id }}'}
+---
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+kind: XCATMachineTemplate
+metadata: {name: c3-md-v1.36.4, namespace: capx-lab}
+spec:
+  template:
+    spec:
+      osImage: alma9.8-x86_64-install-capx
+      nodeSelector: {groups: [capx-md]}
+---
+apiVersion: bootstrap.cluster.x-k8s.io/v1beta2
+kind: KubeadmConfigTemplate
+metadata: {name: c3-md, namespace: capx-lab}
+spec:
+  template:
+    spec:
+      joinConfiguration:
+        nodeRegistration:
+          name: '{{ ds.meta_data.local_hostname }}'
+          kubeletExtraArgs:
+          - {name: provider-id, value: '{{ ds.meta_data.provider_id }}'}
+---
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: MachineDeployment
+metadata: {name: c3-md, namespace: capx-lab}
+spec:
+  clusterName: c3
+  replicas: 1
+  template:
+    spec:
+      clusterName: c3
+      version: v1.36.4
+      bootstrap:
+        configRef: {apiGroup: bootstrap.cluster.x-k8s.io, kind: KubeadmConfigTemplate, name: c3-md}
+      infrastructureRef: {apiGroup: infrastructure.cluster.x-k8s.io, kind: XCATMachineTemplate, name: c3-md-v1.36.4}

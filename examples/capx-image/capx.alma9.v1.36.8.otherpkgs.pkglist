@@ -1,0 +1,6 @@
+capx-k8s-1.36.8/containerd.io
+capx-k8s-1.36.8/kubelet
+capx-k8s-1.36.8/kubeadm
+capx-k8s-1.36.8/kubectl
+capx-k8s-1.36.8/cri-tools
+capx-k8s-1.36.8/kubernetes-cni

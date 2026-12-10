@@ -54,7 +54,8 @@ run_error_commands()
         printf "export XCAT_ERROR_ARCHIVE='%s'\n" "$ARCHIVE"
         printf 'nc() { sleep 300; }\n'
         printf 'tar() { echo XCAT_LOGS_ARCHIVE; }\n'
-        printf 'tail() { echo XCAT_CURTIN_LOG_TAIL; }\n'
+        printf 'tail() { case "$*" in *curtin-install.log*) echo XCAT_CURTIN_LOG_TAIL ;; *) command tail "$@" ;; esac; }\n'
+        printf 'journalctl() { cat "%s"; }\n' "$JOURNAL"
     } >>"$script"
 
     while IFS= read -r command; do
@@ -66,8 +67,34 @@ run_error_commands()
     timeout 10 bash "$script"
 }
 
+# The journal of a live installer. Subiquity runs each in-target command under the identifier
+# subiquity_log.<pid>, so apt's own error lines are there and nowhere in the curtin log.
+write_journal()
+{
+    JOURNAL="${BATS_TEST_TMPDIR}/journal"
+    cat >"$JOURNAL" <<'JOURNAL'
+2026-12-03T22:45:34+00:00 ubuntu-server systemd[1]: Started run-u77.service.
+2026-12-03T22:45:41+00:00 ubuntu-server subiquity_log.2288[4711]: Err:5 http://ports.ubuntu.com/ubuntu-ports resolute-updates InRelease
+2026-12-03T22:45:41+00:00 ubuntu-server subiquity_log.2288[4711]: E: Failed to fetch http://ports.ubuntu.com/ubuntu-ports/dists/resolute-updates/InRelease
+2026-12-03T22:45:42+00:00 ubuntu-server kernel: unrelated kernel line
+JOURNAL
+}
+
+@test "the console shows the output of the in-target command that failed" {
+    CONSOLE="${BATS_TEST_TMPDIR}/console"
+    ARCHIVE="${BATS_TEST_TMPDIR}/logs.tar"
+    write_journal
+
+    run run_error_commands
+    [ "$status" -ne 124 ]
+    grep -q 'E: Failed to fetch http://ports.ubuntu.com' "$CONSOLE"
+    grep -q 'Err:5 http://ports.ubuntu.com' "$CONSOLE"
+    ! grep -q 'unrelated kernel line' "$CONSOLE"
+}
+
 @test "the error commands return instead of waiting for someone to collect the logs" {
     [ -n "$(error_commands)" ]
+    write_journal
     CONSOLE="${BATS_TEST_TMPDIR}/console"
     ARCHIVE="${BATS_TEST_TMPDIR}/logs.tar"
 
@@ -77,6 +104,7 @@ run_error_commands()
 }
 
 @test "the log archive is written where the caller points, and nowhere else" {
+    write_journal
     CONSOLE="${BATS_TEST_TMPDIR}/console"
     ARCHIVE="${BATS_TEST_TMPDIR}/logs.tar"
 

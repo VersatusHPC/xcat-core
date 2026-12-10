@@ -14,7 +14,7 @@ var GroupVersion = schema.GroupVersion{Group: "infrastructure.cluster.x-k8s.io",
 // AddToScheme adds the types of this package to a scheme.
 func AddToScheme(s *runtime.Scheme) error {
 	s.AddKnownTypes(GroupVersion, &XCATMachine{}, &XCATMachineList{}, &XCATMachineTemplate{}, &XCATMachineTemplateList{},
-		&XCATCluster{}, &XCATClusterList{})
+		&XCATCluster{}, &XCATClusterList{}, &XCATClusterTemplate{}, &XCATClusterTemplateList{})
 	metav1.AddToGroupVersion(s, GroupVersion)
 	return nil
 }
@@ -138,4 +138,28 @@ type XCATClusterList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []XCATCluster `json:"items"`
+}
+
+// XCATClusterTemplate is the infrastructure cluster template of a ClusterClass.
+type XCATClusterTemplate struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	Spec              XCATClusterTemplateSpec `json:"spec,omitempty"`
+}
+
+// XCATClusterTemplateSpec holds the cluster template.
+type XCATClusterTemplateSpec struct {
+	Template XCATClusterTemplateResource `json:"template"`
+}
+
+// XCATClusterTemplateResource is the template body.
+type XCATClusterTemplateResource struct {
+	Spec XCATClusterSpec `json:"spec"`
+}
+
+// XCATClusterTemplateList is a list of XCATClusterTemplate.
+type XCATClusterTemplateList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []XCATClusterTemplate `json:"items"`
 }

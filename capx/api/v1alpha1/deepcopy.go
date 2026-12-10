@@ -102,3 +102,29 @@ func (l *XCATClusterList) DeepCopyObject() runtime.Object {
 	}
 	return out
 }
+
+// DeepCopy returns a copy of t.
+func (t *XCATClusterTemplate) DeepCopy() *XCATClusterTemplate {
+	if t == nil {
+		return nil
+	}
+	out := &XCATClusterTemplate{TypeMeta: t.TypeMeta, Spec: t.Spec}
+	t.ObjectMeta.DeepCopyInto(&out.ObjectMeta)
+	return out
+}
+
+// DeepCopyObject implements runtime.Object.
+func (t *XCATClusterTemplate) DeepCopyObject() runtime.Object { return t.DeepCopy() }
+
+// DeepCopyObject implements runtime.Object.
+func (l *XCATClusterTemplateList) DeepCopyObject() runtime.Object {
+	if l == nil {
+		return nil
+	}
+	out := &XCATClusterTemplateList{TypeMeta: l.TypeMeta}
+	l.ListMeta.DeepCopyInto(&out.ListMeta)
+	for i := range l.Items {
+		out.Items = append(out.Items, *l.Items[i].DeepCopy())
+	}
+	return out
+}

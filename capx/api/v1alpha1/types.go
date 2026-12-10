@@ -22,6 +22,9 @@ func AddToScheme(s *runtime.Scheme) error {
 // Finalizer keeps an XCATMachine until its node is released.
 const Finalizer = "xcatmachine.infrastructure.cluster.x-k8s.io"
 
+// LegacyFinalizer is the finalizer name of earlier capx builds.
+const LegacyFinalizer = "xcatmachine.infrastructure.cluster.x-k8s.io"
+
 // XCATMachineSpec selects and installs one xCAT node.
 type XCATMachineSpec struct {
 	// ProviderID is xcat:///<node>, set when the node is provisioned.

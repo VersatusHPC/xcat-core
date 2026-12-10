@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -25,7 +27,10 @@ import (
 	"github.com/VersatusHPC/xcat-k8s/reserve"
 )
 
-var k8s client.Client
+var (
+	k8s client.Client
+	cfg *rest.Config
+)
 
 // TestMain starts a kube-apiserver and etcd from KUBEBUILDER_ASSETS
 // (setup-envtest use -p path) with the XCATMachine CRDs and a Machine CRD.
@@ -34,7 +39,8 @@ func TestMain(m *testing.M) {
 		CRDDirectoryPaths:     []string{"../config/crd", "testdata"},
 		ErrorIfCRDPathMissing: true,
 	}
-	cfg, err := env.Start()
+	var err error
+	cfg, err = env.Start()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "envtest:", err)
 		os.Exit(1)
@@ -343,4 +349,75 @@ func hasFinalizer(xm *v1.XCATMachine) bool {
 		}
 	}
 	return false
+}
+
+// warnings records the warnings that the API server sends with each response.
+type warnings struct {
+	mu   sync.Mutex
+	text []string
+}
+
+func (w *warnings) HandleWarningHeader(code int, agent string, text string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.text = append(w.text, text)
+}
+
+// The API server warns about a finalizer name without a path on every write of an
+// XCATMachine. The finalizer must not draw that warning.
+func TestFinalizerDrawsNoAPIWarning(t *testing.T) {
+	w := newWorld(t, "#cloud-config\n", true)
+	rec := &warnings{}
+	c := rest.CopyConfig(cfg)
+	c.WarningHandler = rec
+	wc, err := client.New(c, client.Options{Scheme: k8s.Scheme()})
+	must(t, err)
+	w.r.Client = wc
+	w.run(4)
+	if xm := w.get(); !hasFinalizer(xm) {
+		t.Fatalf("finalizers %v", xm.Finalizers)
+	}
+	for _, s := range rec.text {
+		if strings.Contains(s, "finalizer") {
+			t.Fatalf("API warning: %s", s)
+		}
+	}
+}
+
+// An XCATMachine written by an older capx carries the old finalizer name. The
+// controller replaces it, so the object keeps exactly one capx finalizer.
+func TestOldFinalizerIsReplaced(t *testing.T) {
+	w := newWorld(t, "#cloud-config\n", true)
+	xm := w.get()
+	xm.Finalizers = []string{v1.LegacyFinalizer, "other.example.com/keep"}
+	must(t, k8s.Update(w.ctx, xm))
+	w.run(4)
+	xm = w.get()
+	if len(xm.Finalizers) != 2 || xm.Finalizers[0] != "other.example.com/keep" || xm.Finalizers[1] != v1.Finalizer {
+		t.Fatalf("finalizers %v", xm.Finalizers)
+	}
+	if !xm.Status.Ready {
+		t.Fatalf("status %+v", xm.Status)
+	}
+}
+
+// A machine deleted while it carries only the old finalizer still releases its node.
+func TestDeletedMachineWithOldFinalizerReleasesItsNode(t *testing.T) {
+	w := newWorld(t, "#cloud-config\n", true)
+	w.run(4)
+	xm := w.get()
+	xm.Finalizers = []string{v1.LegacyFinalizer}
+	must(t, k8s.Update(w.ctx, xm))
+	must(t, k8s.Delete(w.ctx, w.get()))
+	w.run(4)
+	err := k8s.Get(w.ctx, types.NamespacedName{Namespace: w.ns, Name: w.name}, &v1.XCATMachine{})
+	if !apierrors.IsNotFound(err) {
+		t.Fatalf("XCATMachine still there: %v", err)
+	}
+	if k := w.f.kinds(); len(k) != 2 || k[1] != "power-off n1" {
+		t.Fatalf("operations %v", k)
+	}
+	if len(w.f.res) != 0 {
+		t.Fatalf("reservations %v", w.f.res)
+	}
 }

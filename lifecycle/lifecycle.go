@@ -122,6 +122,7 @@ type Manager struct {
 	Nodes          xcat.Client
 	CPGroup        string
 	WorkerGroup    string
+	HybridGroup    string // xCAT group of the nodes that also run slurmd; "" = none
 	StateDir       string
 	KubesprayDir   string
 	Ansible        string

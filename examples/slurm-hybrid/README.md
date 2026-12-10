@@ -16,8 +16,9 @@ rpmbuild -ta slurm-25.11.9.tar.bz2 --with slurmrestd --with jwt --with yaml
 Build dependencies on EL9: rpm-build gcc make autoconf automake munge-devel pam-devel
 readline-devel json-c-devel libyaml-devel libjwt-devel mariadb-devel perl-devel
 perl-ExtUtils-MakeMaker dbus-devel lua-devel libcurl-devel (CRB and EPEL enabled).
-Put the RPMs in `/install/post/otherpkgs/alma9.8/x86_64/slurm-25.11.9/` and run
-`createrepo_c` there.
+Put the RPMs in `/install/post/otherpkgs/alma9.8/x86_64/slurm-25.11.9/`, add `libjwt`
+(`dnf download libjwt`: it is in EPEL, and the nodes have no EPEL), and run `createrepo_c`
+there.
 
 ## Controller on the MN
 
@@ -39,7 +40,9 @@ cp slurm-hybrid /install/postscripts/
 updatenode <node> -P slurm-hybrid
 ```
 
-The postscript installs slurmd of the same release from the MN repo and starts it as
+The postscript creates the `slurm` user with the MN's uid (`SLURM_UID`, default 992):
+configless `slurm.conf` names `SlurmUser=slurm`, and slurmd stops when the user is
+missing. It installs slurmd of the same release from the MN repo and starts it as
 `slurmd -Z --conf-server <MN> --conf Feature=hybrid`. The munge key is not in
 `/install`, because any node can read `/install` over HTTP.
 

@@ -5,13 +5,18 @@
 # The Slurm release must match slurmctld. The munge key must be in place before this
 # script runs; xCAT copies it with xdcp, because /install is readable by every node.
 V=${SLURM_VERSION:-25.11.9}
+# slurm.conf names SlurmUser=slurm, and slurmd stops when that user is missing. Give it
+# the uid it has on the MN.
+SLURM_UID=${SLURM_UID:-992}
 REPO=http://$MASTER/install/post/otherpkgs/alma9.8/x86_64/slurm-$V
 if [ ! -s /etc/munge/munge.key ]; then
     echo "slurm-hybrid: no /etc/munge/munge.key; copy it first (xdcp)" >&2
     exit 1
 fi
-dnf -y -q --repofrompath=slurm-$V,$REPO --setopt=slurm-$V.gpgcheck=0 \
+dnf -y -q --repofrompath=slurm-$V,$REPO --setopt=slurm-$V.gpgcheck=0 --setopt=slurm-$V.metadata_expire=0 \
     install munge slurm-$V slurm-slurmd-$V || exit 1
+getent group slurm >/dev/null || groupadd -r -g "$SLURM_UID" slurm || exit 1
+getent passwd slurm >/dev/null || useradd -r -u "$SLURM_UID" -g slurm -s /sbin/nologin -d /var/lib/slurm -M slurm || exit 1
 chown munge:munge /etc/munge/munge.key
 chmod 0400 /etc/munge/munge.key
 systemctl enable --now munge || exit 1

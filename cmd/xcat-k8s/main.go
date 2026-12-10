@@ -70,6 +70,7 @@ type opts struct {
 	tlsKey      string
 	tokens      string
 	provTries   int
+	shutTries   int
 	resTTL      time.Duration
 }
 
@@ -106,6 +107,7 @@ func main() {
 	fs.StringVar(&o.tlsKey, "tls-key", "/etc/xcat/cert/server-key.pem", "serve: TLS key")
 	fs.StringVar(&o.tokens, "tokens", "/etc/xcat-k8s/api-tokens", "serve: file of \"token principal\" lines, mode 0600")
 	fs.IntVar(&o.provTries, "provision-tries", 120, "serve: status polls (-interval apart) before a provision fails")
+	fs.IntVar(&o.shutTries, "shutdown-tries", 12, "serve: power polls (-interval apart) after an OS shutdown of a pool node, before rpower off")
 	fs.DurationVar(&o.resTTL, "reservation-ttl", 15*time.Minute, "serve: reservation time limit when the client gives none; 0 = none")
 	fs.StringVar(&o.xcatHome, "xcat-home", "/var/lib/xcat-k8s/client", "guard: home directory of -xcat-user")
 	// Accept flags before and after the node name.
@@ -230,7 +232,7 @@ func dispatch(ctx context.Context, cmd string, o opts) error {
 	case "serve":
 		local := &infra.Local{Nodes: client, XcatExec: xex, Exec: workflow.LocalExec{}, Reservations: reservations,
 			StateDir: filepath.Join(o.stateDir, "api"), CPGroup: o.cfg.ControlPlaneGroup, WorkerGroup: o.cfg.WorkerGroup,
-			NewManager: newManager, Interval: o.interval, Tries: o.provTries, DefaultTTL: o.resTTL}
+			NewManager: newManager, Interval: o.interval, Tries: o.provTries, ShutdownTries: o.shutTries, DefaultTTL: o.resTTL}
 		return serve(ctx, o, local)
 	case "reprovision", "reboot", "poweroff", "poweron", "add", "remove", "fence":
 		if err := needNode(); err != nil {

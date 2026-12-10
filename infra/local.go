@@ -320,10 +320,42 @@ func (l *Local) SetPower(ctx context.Context, id string, s PowerState, owner str
 		return l.submit(ctx, id, kind, "", owner, l.lifecycleRun(powerKinds[s], "", owner))
 	}
 	return l.submit(ctx, id, kind, "", owner, func(ctx context.Context, op *Operation, log io.Writer) error {
+		if s == PowerOff && l.shutdown(ctx, op, log) {
+			return nil
+		}
 		l.step(op, "rpower "+rpowerVerb[s])
 		_, err := l.XcatExec.Run(ctx, "", "rpower", id, rpowerVerb[s])
 		return err
 	})
+}
+
+// shutdown asks the OS of the node to stop (rpower softoff) and polls rpower stat. It
+// reports whether the node is off. A control plane gives up its virtual IP only on a
+// clean stop; a power cut leaves the VIP to a lease timeout.
+func (l *Local) shutdown(ctx context.Context, op *Operation, log io.Writer) bool {
+	id := op.Node
+	l.step(op, "rpower softoff")
+	if _, err := l.XcatExec.Run(ctx, "", "rpower", id, "softoff"); err != nil {
+		fmt.Fprintf(log, "%s: rpower softoff: %v\n", id, err)
+		return false
+	}
+	tries := l.ShutdownTries
+	if tries < 1 {
+		tries = 12
+	}
+	l.step(op, "wait off")
+	for i := 0; i < tries; i++ {
+		out, err := l.XcatExec.Run(ctx, "", "rpower", id, "stat")
+		if err == nil && strings.TrimSpace(string(out)) == id+": off" {
+			return true
+		}
+		if ctx.Err() != nil {
+			return false
+		}
+		l.sleep(ctx)
+	}
+	fmt.Fprintf(log, "%s: not off after %d polls\n", id, tries)
+	return false
 }
 
 func (l *Local) lifecycleRun(kind lifecycle.Kind, image, owner string) func(context.Context, *Operation, io.Writer) error {

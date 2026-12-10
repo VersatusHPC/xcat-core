@@ -975,3 +975,59 @@ func TestParkedWorkerCanStillBePoweredOn(t *testing.T) {
 		t.Fatalf("op = %+v", op)
 	}
 }
+
+// statOff makes "rpower n1 stat" answer on, and off from its call number after on.
+func statOff(ev *env, after int) *int {
+	n := 0
+	ev.x.on("rpower n1 stat", "n1: on", nil)
+	ev.x.hook = func(argv string) {
+		if argv != "rpower n1 stat" {
+			return
+		}
+		n++
+		if n == after {
+			ev.x.mu.Lock()
+			ev.x.rules = append([]rule{{frag: "rpower n1 stat", out: "n1: off"}}, ev.x.rules...)
+			ev.x.mu.Unlock()
+		}
+	}
+	return &n
+}
+
+// A pool node is shut down by its OS first, so its services stop in order; a control
+// plane gives up its virtual IP on the way down. rpower off cuts the power at once.
+func TestPowerOffOfAPoolNodeShutsDownFirst(t *testing.T) {
+	ev := newEnv(t, "")
+	stats := statOff(ev, 2)
+	ev.l.Reserve(ev.ctx, "n1", "A", 0)
+	op, err := ev.l.SetPower(ev.ctx, "n1", PowerOff, "A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if op = ev.wait(t, op.ID); op.State != Succeeded {
+		t.Fatalf("op = %+v", op)
+	}
+	ev.x.inOrder(t, "rpower n1 softoff", "rpower n1 stat")
+	if n := ev.x.count("rpower n1 off"); n != 0 || *stats != 3 {
+		t.Fatalf("rpower off %d times, stat %d times\n%s", n, *stats, strings.Join(ev.x.list(), "\n"))
+	}
+}
+
+// A node that does not stop within the shutdown polls is powered off.
+func TestPowerOffOfAPoolNodeThatDoesNotStopCutsThePower(t *testing.T) {
+	ev := newEnv(t, "")
+	ev.l.ShutdownTries = 3
+	stats := statOff(ev, 100)
+	ev.l.Reserve(ev.ctx, "n1", "A", 0)
+	op, err := ev.l.SetPower(ev.ctx, "n1", PowerOff, "A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if op = ev.wait(t, op.ID); op.State != Succeeded {
+		t.Fatalf("op = %+v", op)
+	}
+	ev.x.inOrder(t, "rpower n1 softoff", "rpower n1 stat", "rpower n1 off")
+	if n := ev.x.count("rpower n1 off"); n != 1 || *stats != 3 {
+		t.Fatalf("rpower off %d times, stat %d times", n, *stats)
+	}
+}

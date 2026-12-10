@@ -37,8 +37,11 @@ type Local struct {
 	NewManager func(log io.Writer) *lifecycle.Manager
 	Interval   time.Duration // between status polls
 	Tries      int           // status polls before a provision fails
-	Sleep      func(time.Duration)
-	Now        func() time.Time
+	// ShutdownTries is the number of power polls after an OS shutdown of a pool node,
+	// before the power is cut.
+	ShutdownTries int
+	Sleep         func(time.Duration)
+	Now           func() time.Time
 
 	mu     sync.Mutex
 	ops    map[string]*Operation

@@ -3,12 +3,17 @@ package controller
 import (
 	"context"
 	"fmt"
+	"os"
+	"slices"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apiextv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/yaml"
 
 	v1 "github.com/VersatusHPC/xcat-k8s/capx/api/v1alpha1"
 )
@@ -70,4 +75,43 @@ func TestClusterWithoutOwnerIsLeftAlone(t *testing.T) {
 	if xc.Status.Initialization.Provisioned != nil || xc.Status.Phase != "" {
 		t.Fatalf("status %+v", xc.Status)
 	}
+}
+
+// A ClusterClass names an XCATClusterTemplate. The API serves it, keeps the endpoint,
+// and the CRD carries the contract label that Cluster API reads.
+func TestClusterTemplateIsServed(t *testing.T) {
+	ctx := context.Background()
+	nsSeq++
+	ns := fmt.Sprintf("t%d", nsSeq)
+	must(t, k8s.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}))
+	in := &v1.XCATClusterTemplate{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "ct"},
+		Spec: v1.XCATClusterTemplateSpec{Template: v1.XCATClusterTemplateResource{
+			Spec: v1.XCATClusterSpec{ControlPlaneEndpoint: v1.APIEndpoint{Host: "192.0.2.30", Port: 6443}}}},
+	}
+	must(t, k8s.Create(ctx, in))
+	out := &v1.XCATClusterTemplate{}
+	must(t, k8s.Get(ctx, types.NamespacedName{Namespace: ns, Name: "ct"}, out))
+	if out.Spec.Template.Spec.ControlPlaneEndpoint != (v1.APIEndpoint{Host: "192.0.2.30", Port: 6443}) {
+		t.Fatalf("spec %+v", out.Spec)
+	}
+	crd := &apiextv1.CustomResourceDefinition{}
+	must(t, k8s.Get(ctx, types.NamespacedName{Name: "xcatclustertemplates.infrastructure.cluster.x-k8s.io"}, crd))
+	if crd.Labels["cluster.x-k8s.io/v1beta2"] != "v1alpha1" {
+		t.Fatalf("CRD labels %v", crd.Labels)
+	}
+}
+
+// Cluster API clones the template: its manager role needs the template resource.
+func TestManagerRoleCoversClusterTemplates(t *testing.T) {
+	b, err := os.ReadFile("../config/rbac-capi-aggregate.yaml")
+	must(t, err)
+	r := &rbacv1.ClusterRole{}
+	must(t, yaml.Unmarshal(b, r))
+	for _, rule := range r.Rules {
+		if slices.Contains(rule.Resources, "xcatclustertemplates") && slices.Contains(rule.Verbs, "get") {
+			return
+		}
+	}
+	t.Fatalf("rules %+v", r.Rules)
 }

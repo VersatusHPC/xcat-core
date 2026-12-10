@@ -1,0 +1,20 @@
+# Rolling upgrade of c3 to Kubernetes 1.36.8: new machine templates with the 1.36.8
+# osimage. Apply this file, then point the KubeadmControlPlane and the MachineDeployment
+# at them (see README.md). Each rollout needs one free pool node (surge 1).
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+kind: XCATMachineTemplate
+metadata: {name: c3-cp-v1.36.8, namespace: capx-lab}
+spec:
+  template:
+    spec:
+      osImage: alma9.8-x86_64-install-capx-v1.36.8
+      nodeSelector: {groups: [capx-cp]}
+---
+apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
+kind: XCATMachineTemplate
+metadata: {name: c3-md-v1.36.8, namespace: capx-lab}
+spec:
+  template:
+    spec:
+      osImage: alma9.8-x86_64-install-capx-v1.36.8
+      nodeSelector: {groups: [capx-md]}

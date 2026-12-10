@@ -8,5 +8,5 @@ metadata:
     cluster.x-k8s.io/aggregate-to-manager: "true"
 rules:
 - apiGroups: [infrastructure.cluster.x-k8s.io]
-  resources: [xcatclusters, xcatmachines, xcatmachinetemplates]
+  resources: [xcatclusters, xcatclustertemplates, xcatmachines, xcatmachinetemplates]
   verbs: [get, list, watch, create, update, patch, delete]

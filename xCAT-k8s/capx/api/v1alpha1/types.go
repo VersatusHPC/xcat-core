@@ -14,13 +14,18 @@ var GroupVersion = schema.GroupVersion{Group: "infrastructure.cluster.x-k8s.io",
 // AddToScheme adds the types of this package to a scheme.
 func AddToScheme(s *runtime.Scheme) error {
 	s.AddKnownTypes(GroupVersion, &XCATMachine{}, &XCATMachineList{}, &XCATMachineTemplate{}, &XCATMachineTemplateList{},
-		&XCATCluster{}, &XCATClusterList{})
+		&XCATCluster{}, &XCATClusterList{}, &XCATClusterTemplate{}, &XCATClusterTemplateList{})
 	metav1.AddToGroupVersion(s, GroupVersion)
 	return nil
 }
 
-// Finalizer keeps an XCATMachine until its node is released.
-const Finalizer = "xcatmachine.infrastructure.cluster.x-k8s.io"
+// Finalizer keeps an XCATMachine until its node is released. The API server wants a
+// path in a finalizer name.
+const Finalizer = "infrastructure.cluster.x-k8s.io/xcatmachine"
+
+// LegacyFinalizer is the finalizer name of earlier capx builds. The controller
+// replaces it, and a delete honours it.
+const LegacyFinalizer = "xcatmachine.infrastructure.cluster.x-k8s.io"
 
 // XCATMachineSpec selects and installs one xCAT node.
 type XCATMachineSpec struct {
@@ -133,4 +138,28 @@ type XCATClusterList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []XCATCluster `json:"items"`
+}
+
+// XCATClusterTemplate is the infrastructure cluster template of a ClusterClass.
+type XCATClusterTemplate struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	Spec              XCATClusterTemplateSpec `json:"spec,omitempty"`
+}
+
+// XCATClusterTemplateSpec holds the cluster template.
+type XCATClusterTemplateSpec struct {
+	Template XCATClusterTemplateResource `json:"template"`
+}
+
+// XCATClusterTemplateResource is the template body.
+type XCATClusterTemplateResource struct {
+	Spec XCATClusterSpec `json:"spec"`
+}
+
+// XCATClusterTemplateList is a list of XCATClusterTemplate.
+type XCATClusterTemplateList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []XCATClusterTemplate `json:"items"`
 }

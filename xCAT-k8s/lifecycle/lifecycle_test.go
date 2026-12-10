@@ -785,3 +785,82 @@ func TestOnStepReportsEachStep(t *testing.T) {
 		t.Fatalf("steps = %q, want %q", got, want)
 	}
 }
+
+// hybrid makes w1 a hybrid node: kubelet and a native slurmd (xcat-internal #462 Phase 5).
+func hybrid(m *Manager) {
+	m.HybridGroup = "slurm-hybrid"
+	c := cluster()
+	c.nodes[2] = mk("w1", "k8s-worker,slurm-hybrid,all")
+	m.Nodes = c
+}
+
+// Slurm and Kubernetes both allocate a hybrid node. Slurm drains it first and xCAT waits
+// until no Slurm job is left, then Kubernetes drains it; after the rejoin both resume.
+func TestReprovisionOfAHybridNodeDrainsSlurmFirst(t *testing.T) {
+	f := (&fakeExec{}).
+		seq("kubectl get node w1 -o json", nodeJSON("w1", true, "a"), nodeJSON("w1", false, "a"), nodeJSON("w1", true, "b")).
+		seq("scontrol show node w1", "NodeName=w1 State=MIXED+DRAIN", "NodeName=w1 State=IDLE+DRAIN",
+			"NodeName=w1 State=IDLE+DRAIN")
+	m := manager(t, f)
+	hybrid(m)
+	if err := m.Run(context.Background(), Reprovision, "w1", Options{}); err != nil {
+		t.Fatal(err)
+	}
+	f.inOrder(t,
+		"scontrol update nodename=w1 state=drain",
+		"scontrol show node w1",
+		"scontrol show node w1",
+		"kubectl cordon w1",
+		"kubectl drain w1",
+		"nodeset w1",
+		"kubectl uncordon w1",
+		"scontrol update nodename=w1 state=resume",
+	)
+}
+
+func TestReprovisionOfANodeOutsideTheHybridGroupDoesNotUseSlurm(t *testing.T) {
+	f := (&fakeExec{}).
+		seq("kubectl get node w2 -o json", nodeJSON("w2", true, "a"), nodeJSON("w2", false, "a"), nodeJSON("w2", true, "b"))
+	m := manager(t, f)
+	hybrid(m)
+	if err := m.Run(context.Background(), Reprovision, "w2", Options{}); err != nil {
+		t.Fatal(err)
+	}
+	f.never(t, "scontrol")
+}
+
+// A Slurm job that does not end refuses the operation before anything else: Kubernetes
+// keeps the node, and Slurm gets it back.
+func TestSlurmJobThatDoesNotEndRefusesTheOperation(t *testing.T) {
+	f := (&fakeExec{}).
+		on("kubectl get node w1", nodeJSON("w1", true, "a"), nil).
+		on("scontrol show node w1", "NodeName=w1 State=ALLOCATED+DRAIN", nil)
+	m := manager(t, f)
+	hybrid(m)
+	err := m.Run(context.Background(), Reprovision, "w1", Options{})
+	if !errors.Is(err, ErrUnsafe) || !strings.Contains(err.Error(), "Slurm") {
+		t.Fatalf("err = %v", err)
+	}
+	f.never(t, "kubectl cordon", "kubectl drain", "nodeset", "rpower")
+	f.inOrder(t, "scontrol update nodename=w1 state=drain", "scontrol update nodename=w1 state=resume")
+	if _, ok := readJournal(t, m, "w1"); ok {
+		t.Fatal("a rolled-back operation left its journal")
+	}
+}
+
+// A reinstalled hybrid node is a new dynamic Slurm node: it is unknown until its slurmd
+// registers. xCAT waits for the registration before it resumes the node.
+func TestHybridNodeIsResumedAfterSlurmdRegisters(t *testing.T) {
+	f := (&fakeExec{}).
+		seq("kubectl get node w1 -o json", nodeJSON("w1", true, "a"), nodeJSON("w1", false, "a"), nodeJSON("w1", true, "b"))
+	f.rules = append(f.rules, &rule{match: "scontrol show node w1",
+		outs: []string{"NodeName=w1 State=IDLE+DRAIN", "", "", "NodeName=w1 State=IDLE"},
+		errs: []error{nil, errors.New("Node w1 not found"), errors.New("Node w1 not found"), nil}})
+	m := manager(t, f)
+	hybrid(m)
+	if err := m.Run(context.Background(), Reprovision, "w1", Options{}); err != nil {
+		t.Fatal(err)
+	}
+	f.inOrder(t, "kubectl uncordon w1", "scontrol show node w1", "scontrol show node w1", "scontrol show node w1",
+		"scontrol update nodename=w1 state=resume")
+}

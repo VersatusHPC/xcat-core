@@ -122,6 +122,7 @@ type Manager struct {
 	Nodes          xcat.Client
 	CPGroup        string
 	WorkerGroup    string
+	HybridGroup    string // xCAT group of the nodes that also run slurmd; "" = none
 	StateDir       string
 	KubesprayDir   string
 	Ansible        string
@@ -316,6 +317,7 @@ func (m *Manager) admit(kind Kind, node string, force bool) (*Journal, error) {
 				if kind == Reprovision {
 					steps = parkedReprovision
 				}
+				steps = m.withSlurm(kind, steps)
 				j := &Journal{Kind: kind, Node: node, Steps: steps, PID: m.PID, Force: force,
 					BootID: o.BootID, Started: time.Now().UTC()}
 				m.logf("%s: %s takes over from the parked %s", node, kind, o.Kind)
@@ -342,8 +344,27 @@ func (m *Manager) admit(kind Kind, node string, force bool) (*Journal, error) {
 	if len(busy) >= max {
 		return nil, fmt.Errorf("%w: %s; at most %d at a time", ErrConflict, strings.Join(busy, ", "), max)
 	}
-	j := &Journal{Kind: kind, Node: node, Steps: plans[kind], PID: m.PID, Force: force, Started: time.Now().UTC()}
+	j := &Journal{Kind: kind, Node: node, Steps: m.withSlurm(kind, plans[kind]), PID: m.PID, Force: force, Started: time.Now().UTC()}
 	return j, m.record(j)
+}
+
+// withSlurm adds the Slurm steps for a hybrid node: slurm-drain before the cordon, and
+// slurm-resume after the uncordon. A fence does not wait for Slurm: the node is dead.
+func (m *Manager) withSlurm(kind Kind, steps []string) []string {
+	if m.HybridGroup == "" || !m.target.InGroup(m.HybridGroup) {
+		return steps
+	}
+	var out []string
+	for _, s := range steps {
+		if s == "cordon" && kind != Fence {
+			out = append(out, "slurm-drain")
+		}
+		out = append(out, s)
+		if s == "uncordon" {
+			out = append(out, "slurm-resume")
+		}
+	}
+	return out
 }
 
 // record saves a new journal and publishes it to the coordinator. A journal that cannot
@@ -401,6 +422,11 @@ func (m *Manager) execute(ctx context.Context, j *Journal) error {
 }
 
 func (m *Manager) rollback(j *Journal) {
+	if i := index(j.Steps, "slurm-drain"); i >= 0 && i <= j.Next {
+		if err := m.slurmUpdate(context.Background(), j.Node, "resume", ""); err != nil {
+			m.logf("%s: rollback: Slurm resume failed: %v", j.Node, err)
+		}
+	}
 	if i := index(j.Steps, "cordon"); i >= 0 && i < j.Next {
 		if _, err := m.kubectl(context.Background(), "uncordon", j.Node); err != nil {
 			m.logf("%s: rollback: uncordon failed: %v", j.Node, err)
@@ -500,6 +526,10 @@ func (m *Manager) step(ctx context.Context, j *Journal, step string) error {
 		return m.join(ctx, n)
 	case "wait-ready":
 		return m.waitReady(ctx, j)
+	case "slurm-drain":
+		return m.slurmDrain(ctx, j)
+	case "slurm-resume":
+		return m.slurmResume(ctx, n)
 	default:
 		return fmt.Errorf("unknown step %q", step)
 	}
@@ -793,4 +823,107 @@ func (m *Manager) lock() (func(), error) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// slurmUpdate runs scontrol update on the node, on this host (the Slurm controller).
+func (m *Manager) slurmUpdate(ctx context.Context, n, state, reason string) error {
+	args := []string{"update", "nodename=" + n, "state=" + state}
+	if reason != "" {
+		args = append(args, "reason="+reason)
+	}
+	_, err := m.Exec.Run(ctx, "", "scontrol", args...)
+	return err
+}
+
+// slurmState returns the State= value of the node, and whether Slurm knows the node.
+func (m *Manager) slurmState(ctx context.Context, n string) (string, bool, error) {
+	out, err := m.Exec.Run(ctx, "", "scontrol", "show", "node", n, "--oneliner")
+	if err != nil {
+		if strings.Contains(err.Error(), "not found") || strings.Contains(string(out), "not found") {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	for _, f := range strings.Fields(string(out)) {
+		if v, ok := strings.CutPrefix(f, "State="); ok {
+			return v, true, nil
+		}
+	}
+	return "", false, fmt.Errorf("scontrol show node %s: no State in %q", n, out)
+}
+
+// slurmDrained reports whether a Slurm node state is drained with no job left. A node
+// that still runs a job shows ALLOCATED, MIXED or COMPLETING beside DRAIN.
+func slurmDrained(state string) bool {
+	drain := false
+	for _, f := range strings.Split(state, "+") {
+		switch f {
+		case "DRAIN":
+			drain = true
+		case "ALLOCATED", "MIXED", "COMPLETING":
+			return false
+		}
+	}
+	return drain
+}
+
+// slurmDrain drains the node in Slurm and waits until no Slurm job is left on it. Jobs
+// of slurm-bridge pods are Slurm jobs too, so this wait covers both schedulers.
+func (m *Manager) slurmDrain(ctx context.Context, j *Journal) error {
+	n := j.Node
+	if err := m.slurmUpdate(ctx, n, "drain", "xcat-k8s "+string(j.Kind)); err != nil {
+		if strings.Contains(err.Error(), "not found") {
+			m.logf("%s: not a Slurm node, nothing to drain", n)
+			return nil
+		}
+		return err
+	}
+	state := ""
+	for i := 0; i < m.tries(); i++ {
+		st, known, err := m.slurmState(ctx, n)
+		if err != nil {
+			return err
+		}
+		if !known {
+			m.logf("%s: not a Slurm node, nothing to drain", n)
+			return nil
+		}
+		if state = st; slurmDrained(st) {
+			return nil
+		}
+		m.sleep(ctx)
+	}
+	err := fmt.Errorf("%w: Slurm still runs a job on %s (State=%s)", ErrUnsafe, n, state)
+	if j.Force {
+		m.logf("%s: override: %v", n, err)
+		return nil
+	}
+	return err
+}
+
+// slurmResume resumes the node in Slurm. A reinstalled node is a new dynamic node: it is
+// unknown until its slurmd registers, so the step waits for it.
+func (m *Manager) slurmResume(ctx context.Context, n string) error {
+	for i := 0; i < m.tries(); i++ {
+		_, known, err := m.slurmState(ctx, n)
+		if err != nil {
+			return err
+		}
+		if known {
+			err := m.slurmUpdate(ctx, n, "resume", "")
+			if err != nil && strings.Contains(err.Error(), "Invalid node state") {
+				return nil // registered undrained
+			}
+			return err
+		}
+		m.sleep(ctx)
+	}
+	return fmt.Errorf("slurmd on %s did not register with Slurm", n)
+}
+
+func (m *Manager) tries() int {
+	if m.Tries < 1 {
+		return 1
+	}
+	return m.Tries
 }

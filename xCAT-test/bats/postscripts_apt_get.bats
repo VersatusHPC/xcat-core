@@ -131,9 +131,10 @@ expect_otherpkgs_calls()
         run_postscript ospkgs 42 --setenv OSVER rhel9 --setenv OSPKGS cuda-toolkit,-oldpkg --setenv CUDA_STATUS 42
         : >"$fixture/expected"
         expect_call "$manager" unset unset x86_64 clean all
-        expect_call "$manager" unset unset x86_64 -y upgrade
-        expect_call "$manager" unset ospkgs unset -y install cuda-toolkit
-        expect_call "$manager" unset ospkgs x86_64 -y remove oldpkg
+        # The CUDA repository is a pkgdir entry, so it is one of xCAT-rhel9-path*.
+        expect_call "$manager" unset unset x86_64 '--disablerepo=*' '--enablerepo=xCAT-rhel9-path*' -y upgrade
+        expect_call "$manager" unset ospkgs unset '--disablerepo=*' '--enablerepo=xCAT-rhel9-path*' -y install cuda-toolkit
+        expect_call "$manager" unset ospkgs x86_64 '--disablerepo=*' '--enablerepo=xCAT-rhel9-path*' -y remove oldpkg
         diff -u "$fixture/expected" "$fixture/commands"
         rm "$fixture/bin/$manager"
     done

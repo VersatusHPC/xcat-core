@@ -190,7 +190,7 @@ func TestDrainBlockedByPDBStopsBeforeAnyDestructiveStep(t *testing.T) {
 		on("kubectl drain w1", "", errors.New("Cannot evict pod as it would violate the pod's disruption budget"))
 	m := manager(t, f)
 	err := m.Run(context.Background(), Reprovision, "w1", Options{})
-	if !errors.Is(err, ErrUnsafe) || !strings.Contains(err.Error(), "disruption budget") {
+	if !errors.Is(err, ErrUnsafe) || !strings.Contains(err.Error(), "Kubernetes cannot confirm") || !strings.Contains(err.Error(), "disruption budget") {
 		t.Fatalf("err = %v", err)
 	}
 	f.never(t, "kubectl delete node", "nodeset", "rpower")
@@ -215,7 +215,7 @@ func TestUnreachableAPIRefusesWithoutOverride(t *testing.T) {
 	f := (&fakeExec{}).on("kubectl get node w1", "", errors.New("connection refused"))
 	m := manager(t, f)
 	err := m.Run(context.Background(), PowerOff, "w1", Options{})
-	if !errors.Is(err, ErrUnsafe) {
+	if !errors.Is(err, ErrUnsafe) || !strings.Contains(err.Error(), "Kubernetes cannot confirm") {
 		t.Fatalf("err = %v", err)
 	}
 	f.never(t, "kubectl cordon", "rpower")
@@ -840,6 +840,9 @@ func TestSlurmJobThatDoesNotEndRefusesTheOperation(t *testing.T) {
 	err := m.Run(context.Background(), Reprovision, "w1", Options{})
 	if !errors.Is(err, ErrUnsafe) || !strings.Contains(err.Error(), "Slurm") {
 		t.Fatalf("err = %v", err)
+	}
+	if strings.Contains(err.Error(), "Kubernetes") {
+		t.Fatalf("a refusal caused by Slurm names Kubernetes: %v", err)
 	}
 	f.never(t, "kubectl cordon", "kubectl drain", "nodeset", "rpower")
 	f.inOrder(t, "scontrol update nodename=w1 state=drain", "scontrol update nodename=w1 state=resume")

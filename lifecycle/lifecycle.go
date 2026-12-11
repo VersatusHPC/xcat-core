@@ -39,7 +39,7 @@ const (
 
 // Errors that the caller can test with errors.Is.
 var (
-	ErrUnsafe      = errors.New("Kubernetes cannot confirm the node is ready for maintenance")
+	ErrUnsafe      = errors.New("the node is not ready for maintenance")
 	ErrBusy        = errors.New("another operation is running on this node")
 	ErrInterrupted = errors.New("an earlier operation on this node was interrupted")
 	ErrConflict    = errors.New("another node is in maintenance")
@@ -451,7 +451,7 @@ func (m *Manager) step(ctx context.Context, j *Journal, step string) error {
 				m.logf("%s: override: %v", n, err)
 				return nil
 			}
-			return fmt.Errorf("%w: %v", ErrUnsafe, err)
+			return fmt.Errorf("%w: Kubernetes cannot confirm it: %v", ErrUnsafe, err)
 		}
 		j.BootID = st.BootID
 	case "check-new":
@@ -463,7 +463,7 @@ func (m *Manager) step(ctx context.Context, j *Journal, step string) error {
 		case j.Force:
 			m.logf("%s: override: %v", n, err)
 		default:
-			return fmt.Errorf("%w: %v", ErrUnsafe, err)
+			return fmt.Errorf("%w: Kubernetes cannot confirm it: %v", ErrUnsafe, err)
 		}
 	case "record":
 		if st, err := m.getNode(ctx, n); err == nil {
@@ -488,7 +488,7 @@ func (m *Manager) step(ctx context.Context, j *Journal, step string) error {
 				m.logf("%s: override: drain failed: %v", n, err)
 				return nil
 			}
-			return fmt.Errorf("%w: drain: %v", ErrUnsafe, err)
+			return fmt.Errorf("%w: Kubernetes cannot confirm it: drain: %v", ErrUnsafe, err)
 		}
 	case "delete":
 		_, err := m.kubectl(ctx, "delete", "node", n, "--ignore-not-found")

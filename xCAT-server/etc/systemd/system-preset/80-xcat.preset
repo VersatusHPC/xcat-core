@@ -1,0 +1,4 @@
+# makedhcp writes the configuration of the ISC DHCP server and starts it.
+# Until then the server has no subnet, and dhcpd exits at start.
+disable isc-dhcp-server.service
+disable isc-dhcp-server6.service

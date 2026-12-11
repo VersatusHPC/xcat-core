@@ -97,7 +97,7 @@ func main() {
 	fs.DurationVar(&o.interval, "interval", 30*time.Second, "time between reachability rounds")
 	fs.BoolVar(&o.doProvision, "provision", false, "run: provision the nodes first")
 	fs.BoolVar(&o.skipDeploy, "skip-deploy", false, "run: stop after writing the inventory")
-	fs.BoolVar(&o.force, "force", false, "lifecycle: emergency override; continue when Kubernetes cannot confirm the node is ready")
+	fs.BoolVar(&o.force, "force", false, "lifecycle: emergency override; continue when Kubernetes or Slurm cannot confirm the node is ready")
 	fs.DurationVar(&o.drain, "drain-timeout", 5*time.Minute, "lifecycle: kubectl drain timeout")
 	fs.StringVar(&o.stateDir, "state-dir", "/var/lib/xcat-k8s", "lifecycle: journal and lock directory")
 	fs.IntVar(&o.maxActive, "max-active", 1, "lifecycle: nodes in maintenance at one time")

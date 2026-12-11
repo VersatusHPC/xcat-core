@@ -1,0 +1,25 @@
+# A Kubernetes Job that Slurm schedules through slurm-bridge onto a hybrid node.
+# The slurm-bridge annotations go on the Pod template; top-level ones are deprecated.
+# Set a time limit: without one, Slurm cannot estimate when the node is free again.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: bridge-sleep
+  namespace: slurm-bridge
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      annotations:
+        slurmjob.slinky.slurm.net/job-name: bridge-sleep
+        slurmjob.slinky.slurm.net/timelimit: "10m"
+    spec:
+      schedulerName: slurm-bridge-scheduler
+      restartPolicy: Never
+      containers:
+      - name: sleep
+        image: busybox:stable
+        command: [sh, -c, "hostname; sleep 60"]
+        resources:
+          requests: {cpu: "1", memory: 100Mi}
+          limits: {cpu: "1", memory: 100Mi}

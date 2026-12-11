@@ -1,0 +1,17 @@
+# slurm-bridge 1.3.0 values for a management cluster on xCAT (xcat-internal #462 Phase 5).
+# The bridge pods run on the control planes: hybrid nodes carry the managed-node NoExecute taint.
+upgradeHook:
+  nodeSelector: {node-role.kubernetes.io/control-plane: ""}
+  tolerations: [{key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}]
+scheduler:
+  featureGates:
+    GenericWorkload: false
+  nodeSelector: {node-role.kubernetes.io/control-plane: ""}
+  tolerations: [{key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}]
+schedulerConfig:
+  partition: hybrid
+admission:
+  nodeSelector: {node-role.kubernetes.io/control-plane: ""}
+  tolerations: [{key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}]
+sharedConfig:
+  slurmRestApi: http://<MN provisioning IP>:6820

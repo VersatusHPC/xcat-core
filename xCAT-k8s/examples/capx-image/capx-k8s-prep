@@ -33,4 +33,10 @@ containerd config default >/etc/containerd/config.toml || exit 1
 sed -i 's/SystemdCgroup = false/SystemdCgroup = true/' /etc/containerd/config.toml
 grep -q 'SystemdCgroup = true' /etc/containerd/config.toml || exit 1
 systemctl enable --now containerd || exit 1
+# Graceful node shutdown. The kubelet reads the drop-in in addition to the kubeadm config.
+# The drop-in comes with the postscripts, in the directory of this script.
+mkdir -p /etc/kubernetes/kubelet.conf.d
+install -m 0644 "$(dirname "$0")/capx-kubelet-shutdown.conf" \
+  /etc/kubernetes/kubelet.conf.d/90-capx-shutdown.conf || exit 1
+echo 'KUBELET_EXTRA_ARGS=--config-dir=/etc/kubernetes/kubelet.conf.d' >/etc/sysconfig/kubelet
 systemctl enable kubelet || exit 1

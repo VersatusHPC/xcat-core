@@ -9,6 +9,7 @@ Cluster API bootstrap data.
 | `capx.alma9.pkglist` | `/install/custom/install/alma/` (OS packages, cloud-init) |
 | `capx.alma9.otherpkgs.pkglist` | `/install/custom/install/alma/` |
 | `capx-k8s-prep` | `/install/postscripts/` |
+| `capx-kubelet-shutdown.conf` | `/install/postscripts/` (kubelet drop-in, installed by `capx-k8s-prep`) |
 
 The Kubernetes and containerd RPMs come from a local repo in the otherpkgdir:
 
@@ -28,6 +29,12 @@ chdef -t osimage alma9.8-x86_64-install-capx \
 
 xCAT runs the osimage postbootscripts before the node postbootscripts, so the osimage
 lists `otherpkgs` itself. `capx-k8s-prep` must run after it.
+
+`capx-kubelet-shutdown.conf` turns on graceful node shutdown. Without it, a control
+plane takes about 90 s to power off: systemd stops all containers at once, and
+kube-apiserver waits for the stopped etcd until the systemd stop timeout. With it, the
+kubelet stops kube-vip and the other pods first, then etcd and kube-apiserver, and
+`rpower softoff` ends in about 15 s.
 
 The bootstrap data must use `## template: jinja` and read the node name and the provider
 ID from the NoCloud meta-data: `{{ ds.meta_data.local_hostname }}` and

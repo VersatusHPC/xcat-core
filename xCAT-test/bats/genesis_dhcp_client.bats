@@ -35,6 +35,10 @@ probe()
         { echo 'doxcat carries no genesis_dhcp_command() to choose the client' >&2; return 99; }
     runner="$(extract_shell_function "$DOXCAT" genesis_start_dhcp)" ||
         { echo 'doxcat carries no genesis_start_dhcp() to run the chosen client' >&2; return 99; }
+    # genesis_start_dhcp may call this routine. An unfixed doxcat has none, and then the
+    # assertions measure what the client sees, not a missing routine.
+    runner="$runner
+$(extract_shell_function "$DOXCAT" genesis_wait_nic_linklocal || true)"
 
     rm -rf "$dir"
     mkdir -p "$bin"
@@ -44,6 +48,11 @@ probe()
         printf '#!/bin/sh\necho "%s $*" >> "%s"\nexit 0\n' "$client" "$record" >"$bin/$client"
         chmod 0755 "$bin/$client"
     done
+
+    # Stubs that a test writes into PROBE_EXTRA_BIN replace the ones above.
+    if [ -n "${PROBE_EXTRA_BIN:-}" ]; then
+        cp "$PROBE_EXTRA_BIN"/* "$bin/"
+    fi
 
     # logger writes to the console in the image and is not what these assertions measure.
     printf '#!/bin/sh\nexit 0\n' >"$bin/logger"
@@ -125,4 +134,47 @@ started()
 @test "genesis_start_dhcp runs the client it chose" {
     [ "$(started 4 dhcpcd)" = 'dhcpcd -4 -b -p -t 0 eth0' ]
     [ "$(started 4 dhclient)" = "$ISC4" ]
+}
+
+# Stub ip, sleep and dhclient for the IPv6 link-local address of eth0. ip reports the address
+# as tentative for its first $1 reads. dhclient records TENTATIVE when it starts while the
+# address is still tentative. The stubs use bash builtins only: PATH holds the stubs alone.
+stub_linklocal()
+{
+    local reads="${BATS_TEST_TMPDIR}/reads"
+    PROBE_EXTRA_BIN="${BATS_TEST_TMPDIR}/extra"
+    mkdir -p "$PROBE_EXTRA_BIN"
+    echo 0 >"$reads"
+    cat >"$PROBE_EXTRA_BIN/ip" <<SH
+#!/bin/bash
+read -r n <"$reads"
+echo \$((n + 1)) >"$reads"
+if [ "\$n" -lt $1 ]; then
+    echo '2: eth0    inet6 fe80::5054:ff:fe00:1/64 scope link tentative \\       valid_lft forever'
+else
+    echo '2: eth0    inet6 fe80::5054:ff:fe00:1/64 scope link \\       valid_lft forever'
+fi
+SH
+    cat >"$PROBE_EXTRA_BIN/dhclient" <<SH
+#!/bin/bash
+read -r n <"$reads"
+if [ "\$n" -le $1 ]; then state='TENTATIVE '; else state=''; fi
+echo "\${state}dhclient \$*" >>"${BATS_TEST_TMPDIR}/probe/record"
+SH
+    printf '#!/bin/bash\nexit 0\n' >"$PROBE_EXTRA_BIN/sleep"
+    chmod 0755 "$PROBE_EXTRA_BIN"/*
+}
+
+@test "the ISC client asks for an IPv6 lease only after the link-local address leaves DAD" {
+    # dhclient -6 binds to the link-local address. While DAD runs, that address is tentative,
+    # the bind fails with "Cannot assign requested address", and dhclient exits.
+    stub_linklocal 3
+    probe 'genesis_start_dhcp 6 eth0'
+    [ "$RAN" = "$ISC6" ]
+}
+
+@test "the IPv4 client does not wait for the IPv6 link-local address" {
+    stub_linklocal 3
+    probe 'genesis_start_dhcp 4 eth0'
+    [ "$RAN" = "TENTATIVE $ISC4" ]
 }

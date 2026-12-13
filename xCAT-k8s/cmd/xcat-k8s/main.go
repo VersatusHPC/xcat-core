@@ -92,7 +92,7 @@ func main() {
 	fs.StringVar(&o.kubespray, "kubespray-dir", "kubespray", "Kubespray checkout")
 	fs.StringVar(&o.ansible, "ansible-playbook", "ansible-playbook", "ansible-playbook binary")
 	fs.StringVar(&o.playbook, "playbook", "cluster.yml", "Kubespray playbook to run")
-	fs.StringVar(&o.tags, "tags", "", "deploy: run only these Kubespray tags (client,network resumes an interrupted control-plane join)")
+	fs.StringVar(&o.tags, "tags", "", "deploy: run only these Kubespray tags (deploy runs client,network first by itself when the network plugin is missing)")
 	fs.IntVar(&o.tries, "tries", 60, "reachability rounds before giving up")
 	fs.DurationVar(&o.interval, "interval", 30*time.Second, "time between reachability rounds")
 	fs.BoolVar(&o.doProvision, "provision", false, "run: provision the nodes first")
@@ -151,7 +151,7 @@ func dispatch(ctx context.Context, cmd string, o opts) error {
 	client := &xcat.LsdefClient{Runner: xcat.ExecRunner{}}
 	var xex workflow.Exec = workflow.LocalExec{User: o.xcatUser}
 	d := &workflow.Driver{Exec: workflow.LocalExec{}, XcatExec: xex, Interval: o.interval,
-		KubesprayDir: o.kubespray, Ansible: o.ansible, Tags: o.tags}
+		KubesprayDir: o.kubespray, Ansible: o.ansible, Tags: o.tags, AnsibleExec: workflow.LocalExec{Stream: true}}
 	nodes := func() ([]xcat.Node, []string, string, error) {
 		ns, err := client.ListNodes(ctx, o.cfg.ControlPlaneGroup+","+o.cfg.WorkerGroup)
 		if err != nil {
@@ -184,9 +184,11 @@ func dispatch(ctx context.Context, cmd string, o opts) error {
 		return nil
 	}
 	deploy := func() error {
-		d.Exec = workflow.LocalExec{Stream: true}
-		defer func() { d.Exec = workflow.LocalExec{} }()
-		return d.Kubespray(ctx, o.out, o.playbook)
+		_, _, cp, err := nodes()
+		if err != nil {
+			return err
+		}
+		return d.Deploy(ctx, o.out, o.playbook, cp)
 	}
 	validate := func() error {
 		_, names, cp, err := nodes()

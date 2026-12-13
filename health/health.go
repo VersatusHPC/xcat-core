@@ -43,20 +43,25 @@ func Readiness(data []byte) (map[string]bool, error) {
 }
 
 // WaitsForNetwork reports whether a node is not Ready because the network plugin is not
-// installed: the kubelet puts NetworkReady=false in the Ready message. Bad JSON is false.
-func WaitsForNetwork(data []byte) bool {
+// installed (the kubelet puts NetworkReady=false in the Ready message), and returns the
+// sorted names of all registered nodes. Bad JSON is false.
+func WaitsForNetwork(data []byte) (bool, []string) {
 	var l nodeList
 	if json.Unmarshal(data, &l) != nil {
-		return false
+		return false, nil
 	}
+	waits := false
+	var names []string
 	for _, it := range l.Items {
+		names = append(names, it.Metadata.Name)
 		for _, c := range it.Status.Conditions {
 			if c.Type == "Ready" && c.Status != "True" && strings.Contains(c.Message, "NetworkReady=false") {
-				return true
+				waits = true
 			}
 		}
 	}
-	return false
+	sort.Strings(names)
+	return waits, names
 }
 
 // Check fails unless every expected node is registered and Ready.

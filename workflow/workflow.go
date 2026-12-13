@@ -88,6 +88,7 @@ type Driver struct {
 	KubesprayDir string
 	Ansible      string
 	Tags         string // limits a Kubespray run to these tags; empty runs every task
+	Limit        string // limits a Kubespray run to these hosts (ansible --limit); empty runs all
 	AnsibleExec  Exec   // runs ansible-playbook, e.g. with its output on the terminal; nil uses Exec
 }
 
@@ -172,6 +173,9 @@ func (d *Driver) Kubespray(ctx context.Context, inv, playbook string) error {
 	if d.Tags != "" {
 		args = append(args, "--tags", d.Tags)
 	}
+	if d.Limit != "" {
+		args = append(args, "--limit", d.Limit)
+	}
 	ex := d.AnsibleExec
 	if ex == nil {
 		ex = d.Exec
@@ -185,15 +189,18 @@ func (d *Driver) Kubespray(ctx context.Context, inv, playbook string) error {
 // Deploy runs a Kubespray playbook on the cluster whose first control plane is cp.
 // A full cluster.yml run first asks cp for its nodes. When a node waits for the network
 // plugin, an earlier run stopped after kubeadm init: Deploy then runs the client,network
-// tags before the full playbook (see Kubespray). No answer means no cluster yet.
+// tags on the registered nodes before the full playbook (see Kubespray). No answer means
+// no cluster yet.
 func (d *Driver) Deploy(ctx context.Context, inv, playbook, cp string) error {
 	if d.Tags == "" && playbook == "cluster.yml" && cp != "" {
 		// admin.conf exists from kubeadm init; root's kubeconfig comes later in the run.
 		out, err := d.Exec.Run(ctx, "", "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", cp,
 			"kubectl", "--kubeconfig", "/etc/kubernetes/admin.conf", "get", "nodes", "-o", "json")
-		if err == nil && health.WaitsForNetwork(out) {
+		if waits, registered := health.WaitsForNetwork(out); err == nil && waits {
+			// calico waits for its pod on each node; a node that never joined has none.
 			net := *d
 			net.Tags = "client,network"
+			net.Limit = strings.Join(registered, ",")
 			if err := net.Kubespray(ctx, inv, playbook); err != nil {
 				return fmt.Errorf("network plugin first (tags client,network): %w", err)
 			}

@@ -186,7 +186,11 @@ func dispatch(ctx context.Context, cmd string, o opts) error {
 	deploy := func() error {
 		d.Exec = workflow.LocalExec{Stream: true}
 		defer func() { d.Exec = workflow.LocalExec{} }()
-		return d.Kubespray(ctx, o.out, o.playbook)
+		_, _, cp, err := nodes()
+		if err != nil {
+			return err
+		}
+		return d.Deploy(ctx, o.out, o.playbook, cp)
 	}
 	validate := func() error {
 		_, names, cp, err := nodes()

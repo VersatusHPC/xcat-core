@@ -146,3 +146,76 @@ func TestXcatPathAddsTheXcatDirectoriesOnce(t *testing.T) {
 		}
 	}
 }
+
+// The node list that the first control plane gives after kubeadm init, before the network
+// plugin: the kubelet reports NotReady because the CNI is not initialised.
+const nodesBeforeCNI = `{"items":[{"metadata":{"name":"cp1"},"status":{"conditions":[{"type":"Ready","status":"False","reason":"KubeletNotReady","message":"container runtime network not ready: NetworkReady=false reason:NetworkPluginNotReady message:Network plugin returns error: cni plugin not initialized"}]}}]}`
+
+const probeCP1 = "ssh -o BatchMode=yes -o ConnectTimeout=5 cp1 kubectl --kubeconfig /etc/kubernetes/admin.conf get nodes -o json"
+
+func TestDeployInstallsTheNetworkFirstAfterAStopBeforeIt(t *testing.T) {
+	f := &fakeExec{out: map[string]string{probeCP1: nodesBeforeCNI}}
+	d := &Driver{Exec: f, KubesprayDir: "/k", Ansible: "ap"}
+	if err := d.Deploy(context.Background(), "/inv", "cluster.yml", "cp1"); err != nil {
+		t.Fatal(err)
+	}
+	want := []call{{"", probeCP1},
+		{"/k", "ap -i /inv -b cluster.yml --tags client,network"},
+		{"/k", "ap -i /inv -b cluster.yml"}}
+	if !reflect.DeepEqual(f.calls, want) {
+		t.Fatalf("calls =\n%v\nwant\n%v", f.calls, want)
+	}
+}
+
+func TestDeployRunsOnceOnAClusterWithANetwork(t *testing.T) {
+	f := &fakeExec{out: map[string]string{probeCP1: `{"items":[{"metadata":{"name":"cp1"},"status":{"conditions":[{"type":"Ready","status":"True"}]}},{"metadata":{"name":"w1"},"status":{"conditions":[{"type":"Ready","status":"Unknown","message":"Kubelet stopped posting node status."}]}}]}`}}
+	d := &Driver{Exec: f, KubesprayDir: "/k", Ansible: "ap"}
+	if err := d.Deploy(context.Background(), "/inv", "cluster.yml", "cp1"); err != nil {
+		t.Fatal(err)
+	}
+	want := []call{{"", probeCP1}, {"/k", "ap -i /inv -b cluster.yml"}}
+	if !reflect.DeepEqual(f.calls, want) {
+		t.Fatalf("calls = %v, want %v", f.calls, want)
+	}
+}
+
+func TestDeployRunsOnceBeforeKubeadmInit(t *testing.T) {
+	f := &fakeExec{fail: map[string]error{probeCP1: errors.New("exit status 1")}}
+	d := &Driver{Exec: f, KubesprayDir: "/k", Ansible: "ap"}
+	if err := d.Deploy(context.Background(), "/inv", "cluster.yml", "cp1"); err != nil {
+		t.Fatal(err)
+	}
+	want := []call{{"", probeCP1}, {"/k", "ap -i /inv -b cluster.yml"}}
+	if !reflect.DeepEqual(f.calls, want) {
+		t.Fatalf("calls = %v, want %v", f.calls, want)
+	}
+}
+
+func TestDeployStopsWhenTheNetworkRunFails(t *testing.T) {
+	net := "ap -i /inv -b cluster.yml --tags client,network"
+	f := &fakeExec{out: map[string]string{probeCP1: nodesBeforeCNI}, fail: map[string]error{net: errors.New("exit status 2")}}
+	d := &Driver{Exec: f, KubesprayDir: "/k", Ansible: "ap"}
+	err := d.Deploy(context.Background(), "/inv", "cluster.yml", "cp1")
+	if err == nil || !strings.Contains(err.Error(), "client,network") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(f.calls) != 2 {
+		t.Fatalf("calls = %v: the full run must not start after a failed network run", f.calls)
+	}
+}
+
+func TestDeployKeepsTagsAndOtherPlaybooks(t *testing.T) {
+	for _, c := range []struct{ tags, playbook, want string }{
+		{"client,network", "cluster.yml", "ap -i /inv -b cluster.yml --tags client,network"},
+		{"", "scale.yml", "ap -i /inv -b scale.yml"},
+	} {
+		f := &fakeExec{out: map[string]string{probeCP1: nodesBeforeCNI}}
+		d := &Driver{Exec: f, KubesprayDir: "/k", Ansible: "ap", Tags: c.tags}
+		if err := d.Deploy(context.Background(), "/inv", c.playbook, "cp1"); err != nil {
+			t.Fatal(err)
+		}
+		if want := []call{{"/k", c.want}}; !reflect.DeepEqual(f.calls, want) {
+			t.Fatalf("tags %q %s: calls = %v, want %v", c.tags, c.playbook, f.calls, want)
+		}
+	}
+}

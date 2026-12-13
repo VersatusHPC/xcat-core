@@ -177,6 +177,11 @@ func (d *Driver) Kubespray(ctx context.Context, inv, playbook string) error {
 	return nil
 }
 
+// Deploy runs a Kubespray playbook on the cluster whose first control plane is cp.
+func (d *Driver) Deploy(ctx context.Context, inv, playbook, cp string) error {
+	return d.Kubespray(ctx, inv, playbook)
+}
+
 // Validate reads the node list on the control-plane node cp and fails unless every expected
 // node is Ready.
 func (d *Driver) Validate(ctx context.Context, cp string, expected []string) error {

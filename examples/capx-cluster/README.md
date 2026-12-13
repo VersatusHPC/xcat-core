@@ -83,6 +83,13 @@ stops working when the control-plane machine moves. In `c3.yaml` the endpoint is
 virtual IP that kube-vip holds on the active control-plane node (ARP mode). Choose the
 VIP on the provision network, out of the DHCP range.
 
+In a control-plane move the API on the VIP stops for about the kube-vip lease duration.
+The old kube-vip does not release its Lease when it stops, so the new holder waits for
+the old record to expire. `c3.yaml` uses the kube-vip defaults (lease 5 s, renew 3 s,
+retry 1 s); on the lab the API was down 5.5 s, against 16 s with a 15 s lease. The new
+holder reads the duration from the record of the old holder, so a change of these values
+takes effect from the second move after the change.
+
 Each Kubernetes version has its own osimage: the kubelet and kubeadm come from the
 otherpkgs repo of the image (`../capx-image/README.md`, one repo directory per version).
 The machine template names the image; the KubeadmControlPlane and the MachineDeployment

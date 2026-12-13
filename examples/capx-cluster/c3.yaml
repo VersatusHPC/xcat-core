@@ -4,6 +4,8 @@
 # One osimage per Kubernetes version: the machine template names the image, the
 # KubeadmControlPlane and the MachineDeployment name the version.
 # The VIP must be on the provision network and out of the DHCP range.
+# kube-vip does not release its Lease on SIGTERM. In a control-plane move the API is
+# down until the old record expires, so keep the lease short (kube-vip default 5/3/1 s).
 apiVersion: cluster.x-k8s.io/v1beta2
 kind: Cluster
 metadata:
@@ -82,11 +84,11 @@ spec:
             - name: vip_leasename
               value: plndr-cp-lock
             - name: vip_leaseduration
-              value: "15"
+              value: "5"
             - name: vip_renewdeadline
-              value: "10"
+              value: "3"
             - name: vip_retryperiod
-              value: "2"
+              value: "1"
             - name: address
               value: 192.168.141.30
             - name: prometheus_server

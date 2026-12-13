@@ -219,3 +219,28 @@ func TestDeployKeepsTagsAndOtherPlaybooks(t *testing.T) {
 		}
 	}
 }
+
+// streamExec models LocalExec{Stream: true}: the output goes to the terminal, Run returns none.
+type streamExec struct{ calls []call }
+
+func (s *streamExec) Run(_ context.Context, dir, name string, args ...string) ([]byte, error) {
+	s.calls = append(s.calls, call{dir, strings.Join(append([]string{name}, args...), " ")})
+	return nil, nil
+}
+
+// The deploy command streams Kubespray to the terminal. The probe must still read its output.
+func TestDeployProbesThroughExecAndStreamsKubespray(t *testing.T) {
+	f := &fakeExec{out: map[string]string{probeCP1: nodesBeforeCNI}}
+	s := &streamExec{}
+	d := &Driver{Exec: f, AnsibleExec: s, KubesprayDir: "/k", Ansible: "ap"}
+	if err := d.Deploy(context.Background(), "/inv", "cluster.yml", "cp1"); err != nil {
+		t.Fatal(err)
+	}
+	if want := []call{{"", probeCP1}}; !reflect.DeepEqual(f.calls, want) {
+		t.Fatalf("Exec calls = %v, want %v", f.calls, want)
+	}
+	want := []call{{"/k", "ap -i /inv -b cluster.yml --tags client,network"}, {"/k", "ap -i /inv -b cluster.yml"}}
+	if !reflect.DeepEqual(s.calls, want) {
+		t.Fatalf("AnsibleExec calls = %v, want %v", s.calls, want)
+	}
+}

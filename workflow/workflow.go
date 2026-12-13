@@ -88,6 +88,7 @@ type Driver struct {
 	KubesprayDir string
 	Ansible      string
 	Tags         string // limits a Kubespray run to these tags; empty runs every task
+	AnsibleExec  Exec   // runs ansible-playbook, e.g. with its output on the terminal; nil uses Exec
 }
 
 // Provision installs each node with its own osimage (the provmethod attribute), then

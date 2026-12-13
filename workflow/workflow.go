@@ -172,7 +172,11 @@ func (d *Driver) Kubespray(ctx context.Context, inv, playbook string) error {
 	if d.Tags != "" {
 		args = append(args, "--tags", d.Tags)
 	}
-	if _, err := d.Exec.Run(ctx, d.KubesprayDir, d.Ansible, args...); err != nil {
+	ex := d.AnsibleExec
+	if ex == nil {
+		ex = d.Exec
+	}
+	if _, err := ex.Run(ctx, d.KubesprayDir, d.Ansible, args...); err != nil {
 		return fmt.Errorf("kubespray %s: %w", playbook, err)
 	}
 	return nil

@@ -151,7 +151,7 @@ func dispatch(ctx context.Context, cmd string, o opts) error {
 	client := &xcat.LsdefClient{Runner: xcat.ExecRunner{}}
 	var xex workflow.Exec = workflow.LocalExec{User: o.xcatUser}
 	d := &workflow.Driver{Exec: workflow.LocalExec{}, XcatExec: xex, Interval: o.interval,
-		KubesprayDir: o.kubespray, Ansible: o.ansible, Tags: o.tags}
+		KubesprayDir: o.kubespray, Ansible: o.ansible, Tags: o.tags, AnsibleExec: workflow.LocalExec{Stream: true}}
 	nodes := func() ([]xcat.Node, []string, string, error) {
 		ns, err := client.ListNodes(ctx, o.cfg.ControlPlaneGroup+","+o.cfg.WorkerGroup)
 		if err != nil {
@@ -184,8 +184,6 @@ func dispatch(ctx context.Context, cmd string, o opts) error {
 		return nil
 	}
 	deploy := func() error {
-		d.Exec = workflow.LocalExec{Stream: true}
-		defer func() { d.Exec = workflow.LocalExec{} }()
 		_, _, cp, err := nodes()
 		if err != nil {
 			return err

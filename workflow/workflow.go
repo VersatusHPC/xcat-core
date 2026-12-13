@@ -165,7 +165,7 @@ func (d *Driver) WaitReachable(ctx context.Context, names []string, tries int) e
 // A re-run after a failure resumes: the Kubespray roles converge on the declared state.
 // One exception: when a run stops after the first control plane initialises and before the
 // network plugin installs, cluster.yml waits for the other control planes to become Ready,
-// which needs the network plugin. Run with Tags "client,network" first, then the full playbook.
+// which needs the network plugin. The client,network tags must run first; Deploy does that.
 func (d *Driver) Kubespray(ctx context.Context, inv, playbook string) error {
 	args := []string{"-i", inv, "-b", playbook}
 	if d.Tags != "" {
@@ -178,7 +178,22 @@ func (d *Driver) Kubespray(ctx context.Context, inv, playbook string) error {
 }
 
 // Deploy runs a Kubespray playbook on the cluster whose first control plane is cp.
+// A full cluster.yml run first asks cp for its nodes. When a node waits for the network
+// plugin, an earlier run stopped after kubeadm init: Deploy then runs the client,network
+// tags before the full playbook (see Kubespray). No answer means no cluster yet.
 func (d *Driver) Deploy(ctx context.Context, inv, playbook, cp string) error {
+	if d.Tags == "" && playbook == "cluster.yml" && cp != "" {
+		// admin.conf exists from kubeadm init; root's kubeconfig comes later in the run.
+		out, err := d.Exec.Run(ctx, "", "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", cp,
+			"kubectl", "--kubeconfig", "/etc/kubernetes/admin.conf", "get", "nodes", "-o", "json")
+		if err == nil && health.WaitsForNetwork(out) {
+			net := *d
+			net.Tags = "client,network"
+			if err := net.Kubespray(ctx, inv, playbook); err != nil {
+				return fmt.Errorf("network plugin first (tags client,network): %w", err)
+			}
+		}
+	}
 	return d.Kubespray(ctx, inv, playbook)
 }
 

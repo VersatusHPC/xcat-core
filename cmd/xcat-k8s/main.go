@@ -92,7 +92,7 @@ func main() {
 	fs.StringVar(&o.kubespray, "kubespray-dir", "kubespray", "Kubespray checkout")
 	fs.StringVar(&o.ansible, "ansible-playbook", "ansible-playbook", "ansible-playbook binary")
 	fs.StringVar(&o.playbook, "playbook", "cluster.yml", "Kubespray playbook to run")
-	fs.StringVar(&o.tags, "tags", "", "deploy: run only these Kubespray tags (client,network resumes an interrupted control-plane join)")
+	fs.StringVar(&o.tags, "tags", "", "deploy: run only these Kubespray tags (deploy runs client,network first by itself when the network plugin is missing)")
 	fs.IntVar(&o.tries, "tries", 60, "reachability rounds before giving up")
 	fs.DurationVar(&o.interval, "interval", 30*time.Second, "time between reachability rounds")
 	fs.BoolVar(&o.doProvision, "provision", false, "run: provision the nodes first")

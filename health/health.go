@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 )
 
 type nodeList struct {
@@ -15,8 +16,9 @@ type nodeList struct {
 		} `json:"metadata"`
 		Status struct {
 			Conditions []struct {
-				Type   string `json:"type"`
-				Status string `json:"status"`
+				Type    string `json:"type"`
+				Status  string `json:"status"`
+				Message string `json:"message"`
 			} `json:"conditions"`
 		} `json:"status"`
 	} `json:"items"`
@@ -38,6 +40,23 @@ func Readiness(data []byte) (map[string]bool, error) {
 		}
 	}
 	return r, nil
+}
+
+// WaitsForNetwork reports whether a node is not Ready because the network plugin is not
+// installed: the kubelet puts NetworkReady=false in the Ready message. Bad JSON is false.
+func WaitsForNetwork(data []byte) bool {
+	var l nodeList
+	if json.Unmarshal(data, &l) != nil {
+		return false
+	}
+	for _, it := range l.Items {
+		for _, c := range it.Status.Conditions {
+			if c.Type == "Ready" && c.Status != "True" && strings.Contains(c.Message, "NetworkReady=false") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Check fails unless every expected node is registered and Ready.

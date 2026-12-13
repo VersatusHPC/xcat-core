@@ -160,7 +160,7 @@ func TestDeployInstallsTheNetworkFirstAfterAStopBeforeIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []call{{"", probeCP1},
-		{"/k", "ap -i /inv -b cluster.yml --tags client,network"},
+		{"/k", "ap -i /inv -b cluster.yml --tags client,network --limit cp1"},
 		{"/k", "ap -i /inv -b cluster.yml"}}
 	if !reflect.DeepEqual(f.calls, want) {
 		t.Fatalf("calls =\n%v\nwant\n%v", f.calls, want)
@@ -192,7 +192,7 @@ func TestDeployRunsOnceBeforeKubeadmInit(t *testing.T) {
 }
 
 func TestDeployStopsWhenTheNetworkRunFails(t *testing.T) {
-	net := "ap -i /inv -b cluster.yml --tags client,network"
+	net := "ap -i /inv -b cluster.yml --tags client,network --limit cp1"
 	f := &fakeExec{out: map[string]string{probeCP1: nodesBeforeCNI}, fail: map[string]error{net: errors.New("exit status 2")}}
 	d := &Driver{Exec: f, KubesprayDir: "/k", Ansible: "ap"}
 	err := d.Deploy(context.Background(), "/inv", "cluster.yml", "cp1")
@@ -239,8 +239,24 @@ func TestDeployProbesThroughExecAndStreamsKubespray(t *testing.T) {
 	if want := []call{{"", probeCP1}}; !reflect.DeepEqual(f.calls, want) {
 		t.Fatalf("Exec calls = %v, want %v", f.calls, want)
 	}
-	want := []call{{"/k", "ap -i /inv -b cluster.yml --tags client,network"}, {"/k", "ap -i /inv -b cluster.yml"}}
+	want := []call{{"/k", "ap -i /inv -b cluster.yml --tags client,network --limit cp1"}, {"/k", "ap -i /inv -b cluster.yml"}}
 	if !reflect.DeepEqual(s.calls, want) {
 		t.Fatalf("AnsibleExec calls = %v, want %v", s.calls, want)
+	}
+}
+
+// A worker that never joined has no calico pod, and the network run waits 300 s on it for
+// calico-kubeconfig. Limit that run to the nodes that the cluster lists.
+func TestDeployLimitsTheNetworkRunToRegisteredNodes(t *testing.T) {
+	two := `{"items":[` +
+		`{"metadata":{"name":"cp2"},"status":{"conditions":[{"type":"Ready","status":"False","message":"container runtime network not ready: NetworkReady=false"}]}},` +
+		`{"metadata":{"name":"cp1"},"status":{"conditions":[{"type":"Ready","status":"False","message":"container runtime network not ready: NetworkReady=false"}]}}]}`
+	f := &fakeExec{out: map[string]string{probeCP1: two}}
+	d := &Driver{Exec: f, KubesprayDir: "/k", Ansible: "ap"}
+	if err := d.Deploy(context.Background(), "/inv", "cluster.yml", "cp1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.calls) != 3 || f.calls[1].Argv != "ap -i /inv -b cluster.yml --tags client,network --limit cp1,cp2" {
+		t.Fatalf("calls = %v", f.calls)
 	}
 }

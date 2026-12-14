@@ -15,6 +15,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/VersatusHPC/xcat-k8s/capx"
 	v1 "github.com/VersatusHPC/xcat-k8s/capx/api/v1alpha1"
@@ -36,7 +38,26 @@ const HandoverTimeout = 3 * time.Minute
 
 // SetupWithManager registers the reconciler for XCATMachine.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).For(&v1.XCATMachine{}).Complete(r)
+	m := &unstructured.Unstructured{}
+	m.SetAPIVersion("cluster.x-k8s.io/v1beta2")
+	m.SetKind("Machine")
+	return ctrl.NewControllerManagedBy(mgr).For(&v1.XCATMachine{}).
+		Watches(m, handler.EnqueueRequestsFromMapFunc(infraMachine)).Complete(r)
+}
+
+// infraMachine maps a Machine to its XCATMachine, so a Machine delete starts the
+// VIP handover at once.
+func infraMachine(_ context.Context, o client.Object) []reconcile.Request {
+	u, ok := o.(*unstructured.Unstructured)
+	if !ok {
+		return nil
+	}
+	kind, _, _ := unstructured.NestedString(u.Object, "spec", "infrastructureRef", "kind")
+	name, _, _ := unstructured.NestedString(u.Object, "spec", "infrastructureRef", "name")
+	if kind != "XCATMachine" || name == "" {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: u.GetNamespace(), Name: name}}}
 }
 
 // owner returns the Cluster API Machine that owns xm, or nil.
@@ -122,7 +143,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			}
 		}
 	}
+	var hold time.Duration
+	if m != nil && !deleting {
+		if hold, err = r.handover(ctx, m); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	res, rerr := r.Capx.Reconcile(ctx, cm)
+	if hold > 0 && (res.RequeueAfter == 0 || hold < res.RequeueAfter) {
+		res.RequeueAfter = hold
+	}
 	if res.Done {
 		base := xm.DeepCopy()
 		controllerutil.RemoveFinalizer(xm, v1.Finalizer)

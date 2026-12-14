@@ -1,6 +1,9 @@
 package capx
 
-import "time"
+import (
+	"sort"
+	"time"
+)
 
 // VIPLease is the leader-election Lease of the control-plane VIP (kube-vip), as capx reads it.
 type VIPLease struct {
@@ -24,7 +27,24 @@ type HandoverStep struct {
 	Reason string
 }
 
-// Handover is not implemented: the hook is removed at once.
+// Handover decides the next step for the deleted control-plane node. The old holder
+// keeps the VIP until its renew deadline, which is shorter than the lease, so the hook
+// stays one lease duration after the Lease moved.
 func Handover(node string, l VIPLease, nodes []CPNode, now, deadline time.Time) HandoverStep {
-	return HandoverStep{Done: true}
+	if now.After(deadline) {
+		return HandoverStep{Done: true, Reason: "Timeout"}
+	}
+	if l.Holder != node {
+		if now.Before(l.Acquire.Add(l.Duration)) {
+			return HandoverStep{Reason: "Settling"}
+		}
+		return HandoverStep{Done: true, Reason: "Moved"}
+	}
+	sort.Slice(nodes, func(i, j int) bool { return nodes[i].Name < nodes[j].Name })
+	for _, n := range nodes {
+		if n.Name != node && n.Ready && n.VIPRunning {
+			return HandoverStep{Target: n.Name, Reason: "HandOver"}
+		}
+	}
+	return HandoverStep{Done: true, Reason: "NoTarget"}
 }

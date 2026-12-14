@@ -4,7 +4,7 @@
 # One osimage per Kubernetes version: the machine template names the image, the
 # KubeadmControlPlane and the MachineDeployment name the version.
 # The VIP must be on the provision network and out of the DHCP range.
-# kube-vip does not release its Lease on SIGTERM. In a control-plane move the API is
+# kube-vip does not release its Lease on SIGTERM. Without controlPlaneVIPLease the API is
 # down until the old record expires, so keep the lease short (kube-vip default 5/3/1 s).
 apiVersion: cluster.x-k8s.io/v1beta2
 kind: Cluster
@@ -24,6 +24,8 @@ kind: XCATCluster
 metadata: {name: c3, namespace: capx-lab}
 spec:
   controlPlaneEndpoint: {host: 192.168.141.30, port: 6443}
+  # capx moves this Lease off a deleted control plane before its etcd member goes.
+  controlPlaneVIPLease: {namespace: kube-system, name: plndr-cp-lock, pod: kube-vip}
 ---
 apiVersion: infrastructure.cluster.x-k8s.io/v1alpha1
 kind: XCATMachineTemplate

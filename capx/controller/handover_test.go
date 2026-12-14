@@ -154,8 +154,8 @@ func TestDeletedControlPlaneHandsTheVIPOver(t *testing.T) {
 		t.Fatal("6 s after the handover of a 5 s lease: want the hook removed")
 	}
 	// The XCATMachine is not deleted yet: capx must not power the node off before the hook.
-	if k := w.f.kinds(); fmt.Sprint(k) != "[provision]" {
-		t.Fatalf("operations: want [provision], got %v", k)
+	if k := w.f.kinds(); fmt.Sprint(k) != "[provision n1]" {
+		t.Fatalf("operations: want [provision n1], got %v", k)
 	}
 }
 

@@ -31,6 +31,12 @@ spec:
                 properties:
                   host: {type: string}
                   port: {type: integer, format: int32}
+              controlPlaneVIPLease:
+                type: object
+                properties:
+                  namespace: {type: string}
+                  name: {type: string}
+                  pod: {type: string}
           status:
             type: object
             properties:

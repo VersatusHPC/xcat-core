@@ -90,6 +90,17 @@ retry 1 s); on the lab the API was down 5.5 s, against 16 s with a 15 s lease. T
 holder reads the duration from the record of the old holder, so a change of these values
 takes effect from the second move after the change.
 
+With `spec.controlPlaneVIPLease` on the XCATCluster, capx moves the VIP before the old
+node stops serving. capx puts the pre-terminate hook
+`pre-terminate.delete.hook.machine.cluster.x-k8s.io/capx-vip-handover` on each
+control-plane Machine. When the Machine is deleted, capx writes the kube-vip Lease to
+another Ready control plane whose `kube-vip-<node>` pod is Ready, and removes the hook one
+lease duration later. The kubeadm control-plane provider removes the etcd member only
+after the other pre-terminate hooks are gone. With no target, or after 3 min without the
+workload cluster, capx removes the hook and the move works as before. capx reads the
+Secret `<cluster>-kubeconfig`, the Cluster, and patches Machines: give its account these
+rights.
+
 Each Kubernetes version has its own osimage: the kubelet and kubeadm come from the
 otherpkgs repo of the image (`../capx-image/README.md`, one repo directory per version).
 The machine template names the image; the KubeadmControlPlane and the MachineDeployment

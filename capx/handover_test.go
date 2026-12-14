@@ -78,3 +78,17 @@ func TestHandoverGivesUpAfterTheDeadline(t *testing.T) {
 		t.Fatalf("past the deadline, holder still w2: want Done Timeout, got %+v", s)
 	}
 }
+
+func TestHandoverWaitsForAJoiningControlPlane(t *testing.T) {
+	// Lab, 2026-12-14: KCP deleted the old machine 11 s after the new node registered;
+	// the new node was Ready 17 s later. Its kube-vip pod was Ready before the node.
+	l := VIPLease{Holder: "w2", Acquire: t0.Add(-time.Hour), Duration: 5 * time.Second}
+	nodes := []CPNode{{Name: "w2", Ready: true, VIPRunning: true}, {Name: "w3", Ready: false, VIPRunning: true}}
+	if s := Handover("w2", l, nodes, t0, t0.Add(time.Minute)); s.Done || s.Target != "" {
+		t.Fatalf("w3 is a control plane that is not Ready yet: want wait, got %+v", s)
+	}
+	nodes[1] = CPNode{Name: "w3", Ready: true, VIPRunning: false}
+	if s := Handover("w2", l, nodes, t0, t0.Add(time.Minute)); s.Done || s.Target != "" {
+		t.Fatalf("w3 has no Ready VIP pod yet: want wait, got %+v", s)
+	}
+}

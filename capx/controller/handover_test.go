@@ -41,6 +41,8 @@ func (w *vipWorld) cpNode(name string) {
 	t := w.t
 	n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{"node-role.kubernetes.io/control-plane": ""}}}
 	must(t, k8s.Create(w.ctx, n))
+	// Nodes are cluster-wide: a node left by one test would be a VIP target in the next.
+	t.Cleanup(func() { _ = k8s.Delete(w.ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}) })
 	n.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
 	must(t, k8s.Status().Update(w.ctx, n))
 	p := &corev1.Pod{

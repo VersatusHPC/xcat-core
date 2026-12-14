@@ -116,6 +116,17 @@ type APIEndpoint struct {
 // balancer, so the user gives the control-plane endpoint.
 type XCATClusterSpec struct {
 	ControlPlaneEndpoint APIEndpoint `json:"controlPlaneEndpoint,omitempty"`
+	// ControlPlaneVIPLease names the Lease of the VIP holder (kube-vip) in the workload
+	// cluster. When it is set, capx moves the VIP off a deleted control-plane machine
+	// before Cluster API removes its etcd member. The VIP pod of node N is <pod>-N.
+	ControlPlaneVIPLease LeaseRef `json:"controlPlaneVIPLease,omitempty"`
+}
+
+// LeaseRef names a Lease and the static pod that holds it.
+type LeaseRef struct {
+	Namespace string `json:"namespace,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Pod       string `json:"pod,omitempty"` // static pod name without the node suffix
 }
 
 // XCATClusterStatus is the observed state.

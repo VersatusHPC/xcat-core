@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -23,7 +24,15 @@ import (
 type Reconciler struct {
 	Client client.Client
 	Capx   *capx.Reconciler
+	Now    func() time.Time // nil: time.Now
 }
+
+// HandoverHook is the pre-terminate hook that keeps a control-plane machine until its
+// VIP is on another node.
+const HandoverHook = "pre-terminate.delete.hook.machine.cluster.x-k8s.io/capx-vip-handover"
+
+// HandoverTimeout limits how long the hook holds a deleted machine.
+const HandoverTimeout = 3 * time.Minute
 
 // SetupWithManager registers the reconciler for XCATMachine.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {

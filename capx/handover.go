@@ -41,10 +41,20 @@ func Handover(node string, l VIPLease, nodes []CPNode, now, deadline time.Time) 
 		return HandoverStep{Done: true, Reason: "Moved"}
 	}
 	sort.Slice(nodes, func(i, j int) bool { return nodes[i].Name < nodes[j].Name })
+	joining := false
 	for _, n := range nodes {
-		if n.Name != node && n.Ready && n.VIPRunning {
+		if n.Name == node {
+			continue
+		}
+		if n.Ready && n.VIPRunning {
 			return HandoverStep{Target: n.Name, Reason: "HandOver"}
 		}
+		joining = true
+	}
+	// The kubeadm control-plane provider deletes the old machine before the new node is
+	// Ready, so a control plane that is not Ready yet is a target to wait for.
+	if joining {
+		return HandoverStep{Reason: "WaitTarget"}
 	}
 	return HandoverStep{Done: true, Reason: "NoTarget"}
 }

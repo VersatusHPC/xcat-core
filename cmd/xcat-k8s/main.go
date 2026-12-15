@@ -4,8 +4,11 @@
 //	xcat-k8s provision [flags]   nodeset + rpower boot the nodes of both groups
 //	xcat-k8s wait      [flags]   wait until every node answers ssh
 //	xcat-k8s deploy    [flags]   run a Kubespray playbook (default cluster.yml)
-//	xcat-k8s validate  [flags]   check that every node is Ready
+//	xcat-k8s validate  [flags]   check that every node is Ready and its chronyd is synchronised
 //	xcat-k8s run       [flags]   [provision,] wait, inventory, deploy, validate
+//
+// The setupntp postscript points chronyd on each node at the MN. The MN serves time only
+// after makentp, so run makentp once on the MN before validate.
 //
 // Kubernetes-aware node lifecycle (one worker node per call):
 //

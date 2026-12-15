@@ -102,9 +102,13 @@ like($files, qr{^%\{_datadir\}/selinux/packages/targeted/xcat\.pp\.bz2$}m,
 
 like(join("\n", @{ $spec->{pre} || [] }), qr/^%selinux_relabel_pre -s targeted$/m,
     '%pre saves the file contexts before the module changes them');
-like(join("\n", @{ $spec->{post} || [] }),
-    qr{^%selinux_modules_install -s targeted %\{_datadir\}/selinux/packages/targeted/xcat\.pp\.bz2$}m,
-    '%post installs the module');
+my $post = join("\n", @{ $spec->{post} || [] });
+like($post, qr{^\s*semodule -n -s targeted -X 200 -i %\{_datadir\}/selinux/packages/targeted/xcat\.pp\.bz2 \|\| exit 1$}m,
+    '%post installs the module, and a refused module fails the scriptlet');
+like($post, qr{^\s*load_policy \|\| exit 1$}m, '... and so does a policy that does not load');
+# The system macro ends semodule with "|| :" on EL9 and later.
+my $post_code = join("\n", grep { !/^\s*#/ } split /\n/, $post);
+unlike($post_code, qr/%selinux_modules_install|\|\|\s*:/, '... and nothing in %post hides a failure');
 like(join("\n", @{ $spec->{postun} || [] }), qr/^%selinux_modules_uninstall -s targeted xcat$/m,
     '%postun removes the module');
 # On an erase the module leaves the policy, so each file labelled with one of
@@ -128,7 +132,7 @@ like($posttrans, qr{\brestorecon -R /install\b}, '... and relabels /install');
 # it, and any later drift, without a separate step.
 like($posttrans, qr{\brestorecon -R /opt/xcat\b}, '... and the product tree too');
 foreach my $section (qw(pre preun post postun posttrans)) {
-    unlike(join("\n", @{ $spec->{$section} || [] }), qr/\bsetenforce\b|\/etc\/selinux\/config/,
+    unlike(join("\n", @{ $spec->{$section} || [] }), qr{\bsetenforce\b|(?:>>?|\bsed\b[^\n]*)\s*/etc/selinux/config},
         "%$section does not change the SELinux mode");
 }
 

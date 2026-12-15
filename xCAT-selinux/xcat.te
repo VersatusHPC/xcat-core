@@ -14,6 +14,32 @@ gen_require(`
     class dbus { send_msg };
 ')
 
+# The first minors of EL8 and EL9 do not define these three interfaces. Each
+# release builds its own package against its first minor, so define them here
+# with the rules of the later policy when the build policy lacks them.
+ifdef(`unconfined_server_stream_connectto',`',`
+define(`unconfined_server_stream_connectto',`
+    gen_require(`
+        type unconfined_service_t;
+    ')
+    allow $1 unconfined_service_t:unix_stream_socket connectto;
+')')
+ifdef(`files_map_etc_files',`',`
+define(`files_map_etc_files',`
+    gen_require(`
+        type etc_t;
+    ')
+    allow $1 etc_t:file map;
+')')
+ifdef(`chronyd_manage_pid_files',`',`
+define(`chronyd_manage_pid_files',`
+    gen_require(`
+        type chronyd_var_run_t;
+    ')
+    files_search_pids($1)
+    manage_files_pattern($1, chronyd_var_run_t, chronyd_var_run_t)
+')')
+
 ########################################
 #
 # The xCAT domains

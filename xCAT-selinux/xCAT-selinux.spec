@@ -77,7 +77,18 @@ install -m 0644 xcat.pp.bz2 $RPM_BUILD_ROOT%{_datadir}/selinux/packages/targeted
 %selinux_relabel_pre -s targeted
 
 %post
-%selinux_modules_install -s targeted %{_datadir}/selinux/packages/targeted/xcat.pp.bz2
+# %selinux_modules_install ends semodule with "|| :" on EL9 and later, so a
+# module the base policy refuses installed as a success. The same steps,
+# without it: a refused module fails this scriptlet.
+if [ -e /etc/selinux/config ]; then
+    . /etc/selinux/config
+fi
+if [ "${SELINUXTYPE}" = "targeted" ]; then
+    semodule -n -s targeted -X 200 -i %{_datadir}/selinux/packages/targeted/xcat.pp.bz2 || exit 1
+    if selinuxenabled; then
+        load_policy || exit 1
+    fi
+fi
 
 %preun
 # %pre does not run on an erase, and %postun needs the snapshot to find the

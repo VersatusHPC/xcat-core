@@ -260,3 +260,42 @@ func TestDeployLimitsTheNetworkRunToRegisteredNodes(t *testing.T) {
 		t.Fatalf("calls = %v", f.calls)
 	}
 }
+
+const readyCP1W1 = `{"items":[{"metadata":{"name":"cp1"},"status":{"conditions":[{"type":"Ready","status":"True"}]}},{"metadata":{"name":"w1"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}`
+
+// Ready nodes are not enough: etcd and the kube-vip lease compare times between nodes.
+func TestValidateRefusesANodeWithAnUnsynchronisedClock(t *testing.T) {
+	f := &fakeExec{out: map[string]string{
+		"ssh -o BatchMode=yes cp1 kubectl get nodes -o json":               readyCP1W1,
+		"ssh -o BatchMode=yes -o ConnectTimeout=5 cp1 chronyc -c tracking": "C0A88D01,mn,4,1.0,0.0002,0,0,0,0,0,0,0,64,Normal\n",
+		"ssh -o BatchMode=yes -o ConnectTimeout=5 w1 chronyc -c tracking":  "00000000,,0,0,0,0,0,0,0,0,1,1,0.0,Not synchronised\n",
+	}}
+	err := (&Driver{Exec: f}).Validate(context.Background(), "cp1", []string{"cp1", "w1"})
+	if err == nil || !strings.Contains(err.Error(), "w1 clock is not synchronised") || strings.Contains(err.Error(), "cp1 clock") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestValidateRefusesANodeItCannotAskForItsClock(t *testing.T) {
+	f := &fakeExec{out: map[string]string{
+		"ssh -o BatchMode=yes cp1 kubectl get nodes -o json":               readyCP1W1,
+		"ssh -o BatchMode=yes -o ConnectTimeout=5 cp1 chronyc -c tracking": "C0A88D01,mn,4,1.0,0.0002,0,0,0,0,0,0,0,64,Normal\n",
+	}, fail: map[string]error{
+		"ssh -o BatchMode=yes -o ConnectTimeout=5 w1 chronyc -c tracking": errors.New("exit status 255"),
+	}}
+	err := (&Driver{Exec: f}).Validate(context.Background(), "cp1", []string{"cp1", "w1"})
+	if err == nil || !strings.Contains(err.Error(), "chronyc on w1") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestValidatePassesWithReadyNodesAndSynchronisedClocks(t *testing.T) {
+	f := &fakeExec{out: map[string]string{
+		"ssh -o BatchMode=yes cp1 kubectl get nodes -o json":               readyCP1W1,
+		"ssh -o BatchMode=yes -o ConnectTimeout=5 cp1 chronyc -c tracking": "C0A88D01,mn,4,1.0,0.0002,0,0,0,0,0,0,0,64,Normal\n",
+		"ssh -o BatchMode=yes -o ConnectTimeout=5 w1 chronyc -c tracking":  "C0A88D01,mn,4,1.0,-0.0300,0,0,0,0,0,0,0,64,Normal\n",
+	}}
+	if err := (&Driver{Exec: f}).Validate(context.Background(), "cp1", []string{"cp1", "w1"}); err != nil {
+		t.Fatalf("err = %v", err)
+	}
+}

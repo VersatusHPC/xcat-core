@@ -3,6 +3,7 @@ package health
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 const nodesJSON = `{"items":[
@@ -64,5 +65,43 @@ func TestNodeReadsReadyBootIDAndCordon(t *testing.T) {
 	}
 	if _, err := Node([]byte("not json")); err == nil {
 		t.Fatal("Node accepted bad JSON")
+	}
+}
+
+// chronyc -c tracking on xcat141 cp1 on 2026-12-15: its only server never answered.
+const trackingUnsynced = "00000000,,0,0.000000000,0.000000000,0.000000000,0.000000000,0.000,0.000,0.000,1.000000000,1.000000000,0.0,Not synchronised\n"
+
+func tracking(offset string) string {
+	return "C0A88D01,192.168.141.1,4,1797313043.011160212," + offset + ",0.000012,0.000030,-3.210,0.001,0.050,0.000300000,0.000200000,64.2,Normal\n"
+}
+
+func TestClockRefusesAnUnsynchronisedNode(t *testing.T) {
+	err := Clock("cp1", []byte(trackingUnsynced), time.Second)
+	if err == nil || !strings.Contains(err.Error(), "cp1 clock is not synchronised") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestClockAcceptsASynchronisedNodeWithinTheLimit(t *testing.T) {
+	for _, off := range []string{"0.000250000", "-0.900000000"} {
+		if err := Clock("cp1", []byte(tracking(off)), time.Second); err != nil {
+			t.Fatalf("offset %s: err = %v", off, err)
+		}
+	}
+}
+
+func TestClockRefusesAnOffsetOverTheLimit(t *testing.T) {
+	for _, off := range []string{"7.500000000", "-7.500000000"} {
+		err := Clock("w1", []byte(tracking(off)), time.Second)
+		if err == nil || !strings.Contains(err.Error(), "w1 clock is off by 7.5s (limit 1s)") {
+			t.Fatalf("offset %s: err = %v", off, err)
+		}
+	}
+}
+
+func TestClockRefusesOutputItCannotRead(t *testing.T) {
+	err := Clock("w1", []byte("506 Cannot talk to daemon\n"), time.Second)
+	if err == nil || !strings.Contains(err.Error(), "w1: cannot read chronyc tracking") {
+		t.Fatalf("err = %v", err)
 	}
 }

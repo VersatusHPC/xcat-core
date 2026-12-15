@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 )
 
 type nodeList struct {
@@ -122,4 +125,25 @@ func Node(data []byte) (NodeState, error) {
 		}
 	}
 	return s, nil
+}
+
+// Clock reads `chronyc -c tracking` from node and fails unless chronyd is synchronised
+// and its estimate of the system clock error is within max.
+func Clock(node string, data []byte, max time.Duration) error {
+	f := strings.Split(strings.TrimSpace(string(data)), ",")
+	if len(f) < 14 {
+		return fmt.Errorf("%s: cannot read chronyc tracking: %q", node, strings.TrimSpace(string(data)))
+	}
+	if f[len(f)-1] == "Not synchronised" {
+		return fmt.Errorf("%s clock is not synchronised", node)
+	}
+	sec, err := strconv.ParseFloat(f[4], 64)
+	if err != nil {
+		return fmt.Errorf("%s: cannot read chronyc tracking: system time %q", node, f[4])
+	}
+	off := time.Duration(math.Abs(sec) * float64(time.Second))
+	if off > max {
+		return fmt.Errorf("%s clock is off by %v (limit %v)", node, off.Round(100*time.Millisecond), max)
+	}
+	return nil
 }

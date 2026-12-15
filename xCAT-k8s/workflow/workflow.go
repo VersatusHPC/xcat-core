@@ -90,6 +90,9 @@ type Driver struct {
 	Tags         string // limits a Kubespray run to these tags; empty runs every task
 	Limit        string // limits a Kubespray run to these hosts (ansible --limit); empty runs all
 	AnsibleExec  Exec   // runs ansible-playbook, e.g. with its output on the terminal; nil uses Exec
+	// MaxClockOffset is the largest clock error, as chronyd estimates it, that Validate
+	// accepts on a node; 0 means 1 s.
+	MaxClockOffset time.Duration
 }
 
 // Provision installs each node with its own osimage (the provmethod attribute), then
@@ -210,7 +213,7 @@ func (d *Driver) Deploy(ctx context.Context, inv, playbook, cp string) error {
 }
 
 // Validate reads the node list on the control-plane node cp and fails unless every expected
-// node is Ready.
+// node is Ready and its chronyd is synchronised within MaxClockOffset.
 func (d *Driver) Validate(ctx context.Context, cp string, expected []string) error {
 	out, err := d.Exec.Run(ctx, "", "ssh", "-o", "BatchMode=yes", cp, "kubectl", "get", "nodes", "-o", "json")
 	if err != nil {
@@ -218,6 +221,25 @@ func (d *Driver) Validate(ctx context.Context, cp string, expected []string) err
 	}
 	if err := health.Check(expected, out); err != nil {
 		return errors.Join(errors.New("cluster not healthy"), err)
+	}
+	// etcd and the kube-vip Lease compare times between nodes.
+	max := d.MaxClockOffset
+	if max == 0 {
+		max = time.Second
+	}
+	var errs []error
+	for _, n := range expected {
+		out, err := d.Exec.Run(ctx, "", "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", n, "chronyc", "-c", "tracking")
+		if err != nil {
+			errs = append(errs, fmt.Errorf("chronyc on %s: %w", n, err))
+			continue
+		}
+		if err := health.Clock(n, out, max); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) > 0 {
+		return errors.Join(append([]error{errors.New("cluster clocks not synchronised")}, errs...)...)
 	}
 	return nil
 }

@@ -1,5 +1,26 @@
+# The compiled module names the types and attributes of the selinux-policy-devel
+# it was built against, and semodule refuses it on a base policy that does not
+# declare all of them. So each release gets its own package, built against the
+# first minor of that release, and dnf picks the one whose policy range matches
+# the node. policy_next is the first version of the next release.
+%if 0%{?rhel} == 8
+%global selinux_flavor el8
+%global policy_next 34
+%endif
+%if 0%{?rhel} == 9
+%global selinux_flavor el9
+%global policy_next 40
+%endif
+%if 0%{?rhel} == 10
+%global selinux_flavor el10
+%endif
+%if 0%{?suse_version} >= 1600
+%global selinux_flavor leap16
+%endif
+%{!?selinux_flavor:%{error:xCAT-selinux has no package for this build target}}
+
 Summary: SELinux policy module for the xCAT management and service nodes
-Name: xCAT-selinux
+Name: xCAT-selinux-%{selinux_flavor}
 Version: %{?version:%{version}}%{!?version:%(cat Version)}
 Release: %{?release:%{release}}%{!?release:%(cat Release)}
 Epoch: 4
@@ -14,7 +35,13 @@ BuildArch: noarch
 
 BuildRequires: selinux-policy-devel
 BuildRequires: bzip2
-Requires: selinux-policy-targeted
+# xCAT-server and xCATsn require xCAT-selinux by this name.
+Provides: xCAT-selinux = %{epoch}:%{version}-%{release}
+Obsoletes: xCAT-selinux < %{epoch}:%{version}-%{release}
+# selinux-policy-devel defines _selinux_policy_version. An SRPM build can run
+# without it, and %build stops a binary build that has no floor.
+%{?_selinux_policy_version:Requires: selinux-policy-targeted >= %{_selinux_policy_version}}
+%{?policy_next:Requires: selinux-policy-targeted < %{policy_next}}
 Requires(pre): libselinux-utils
 Requires(post): policycoreutils
 Requires(post): libselinux-utils
@@ -30,8 +57,11 @@ SELinux mode.
 %setup -q -n xCAT-selinux
 
 %build
-# One noarch package serves EL8 to EL10, and EL8 reads module versions up to 19.
-make -f %{_datadir}/selinux/devel/Makefile CHECKMODULE="%{_bindir}/checkmodule -M -c 19" xcat.pp
+if [ -z "%{?_selinux_policy_version}" ]; then
+    echo "selinux-policy-devel does not define _selinux_policy_version" >&2
+    exit 1
+fi
+make -f %{_datadir}/selinux/devel/Makefile xcat.pp
 bzip2 -9 xcat.pp
 
 %install

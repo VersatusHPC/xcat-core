@@ -58,24 +58,39 @@ ok(-f $spec_path, 'xCAT-selinux has a spec');
 my $spec = spec_sections(lines_of($spec_path));
 my $preamble = join("\n", @{ $spec->{preamble} });
 
-like($preamble, qr/^Name:\s*xCAT-selinux\s*$/m, 'the package is named xCAT-selinux');
+# The module is compiled against the selinux-policy-devel of the build target,
+# and only loads on a base policy that declares every symbol it names. So each
+# release gets its own package, and dnf picks the one whose range fits the node.
+like($preamble, qr/^Name:\s*xCAT-selinux-%\{selinux_flavor\}\s*$/m,
+    'the package is named after the release it was built for');
+my @flavors = $preamble =~ /^%global selinux_flavor (\w+)$/mg;
+is_deeply(\@flavors, [qw(el8 el9 el10 leap16)], '... with one flavor per release that builds it');
+like($preamble, qr/^%\{!\?selinux_flavor:%\{error:/m, '... and a build target with no flavor stops the build');
+like($preamble, qr/^Provides:\s*xCAT-selinux = %\{epoch\}:%\{version\}-%\{release\}\s*$/m,
+    '... and provides the name that xCAT-server and xCATsn require');
+like($preamble, qr/^Obsoletes:\s*xCAT-selinux < %\{epoch\}:%\{version\}-%\{release\}\s*$/m,
+    '... and replaces the single package of earlier releases');
+like($preamble, qr/^%\{\?_selinux_policy_version:Requires: selinux-policy-targeted >= %\{_selinux_policy_version\}\}$/m,
+    '... and needs at least the base policy it was compiled against');
+like($preamble, qr/^%\{\?policy_next:Requires: selinux-policy-targeted < %\{policy_next\}\}$/m,
+    '... and less than the first policy of the next release');
+my @next = $preamble =~ /^%global selinux_flavor (\w+)\n(?:%global policy_next (\d+)\n)?%endif$/mg;
+is_deeply({@next}, { el8 => 34, el9 => 40, el10 => undef, leap16 => undef },
+    '... so the EL ranges do not overlap and one package fits each node');
 like($preamble, qr/^BuildArch:\s*noarch\s*$/m, '... and is noarch');
 like($preamble, qr/^Source:\s*xCAT-selinux-%\{version\}\.tar\.gz\s*$/m,
     '... and builds from the tarball that buildrpms.pl makes of the package directory');
 like($preamble, qr/^BuildRequires:.*\bselinux-policy-devel\b/m,
     '... and needs selinux-policy-devel to build the module');
-like($preamble, qr/^Requires:.*\bselinux-policy-targeted\b/m,
-    '... and needs the targeted policy');
 like($preamble, qr/^Requires\(post\):.*\bpolicycoreutils\b/m,
     '... and needs semodule in %post');
-unlike($preamble, qr/selinux_requires/,
-    '... and does not pin selinux-policy to the version of the build host');
 
 my $build = join("\n", @{ $spec->{build} || [] });
 like($build, qr{make -f %\{_datadir\}/selinux/devel/Makefile\b.*\bxcat\.pp\b},
     '%build compiles xcat.pp with the selinux-policy-devel Makefile');
-like($build, qr{checkmodule -M -c 19\b},
-    '... at module version 19, which the EL8 policy tools read');
+unlike($build, qr{checkmodule\b.*-c\s*\d}, '... at the module version of its own release');
+like($build, qr/-z "%\{\?_selinux_policy_version\}".*\n.*\n\s*exit 1/,
+    '... and stops when the build has no policy version to require');
 
 my $install = join("\n", @{ $spec->{install} || [] });
 like($install, qr{%\{_datadir\}/selinux/packages/targeted\b},

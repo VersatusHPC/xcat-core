@@ -70,11 +70,15 @@ SKIP: {
 # A node that resolves this dependency on openEuler cannot install xCAT, because
 # the package is no longer in the repository. openEuler defines %openEuler and
 # no %rhel, so the condition must not name openEuler.
+#
+# xcat-dep builds xCAT-selinux, one package per release, at its own version. So
+# the requirement is a floor, not the version of xCAT-server: a pin to
+# %{version}-%{release} names a package that no repository carries.
 my $root = "$FindBin::Bin/../..";
 foreach my $pkg (qw(xCAT-server xCATsn)) {
     my @lines = read_lines("$root/$pkg/$pkg.spec");
     my ($index) = grep {
-        $lines[$_] =~ /^Requires:\s*\(xCAT-selinux = 4:%\{version\}-%\{release\} if selinux-policy-targeted\)\s*$/
+        $lines[$_] =~ /^Requires:\s*\(xCAT-selinux >= 4:2\.21\.0 if selinux-policy-targeted\)\s*$/
     } 0 .. $#lines;
     ok(defined $index, "$pkg requires xCAT-selinux when selinux-policy-targeted is installed");
 
@@ -101,7 +105,7 @@ subtest 'the requirement reaches EL and Leap 16 builds only' => sub {
             my ($name, $define, $want) = @$build;
             my @requires = qx($rpmspec -q --requires --target x86_64 --define 'version 2.20.0' --define 'release 1' --undefine rhel --undefine suse_version $define $root/$pkg/$pkg.spec 2>/dev/null);
             ok(scalar(@requires), "rpmspec reads $pkg.spec for $name");
-            is(scalar(grep { /^\(xCAT-selinux = 4:2\.20\.0-1 if selinux-policy-targeted\)$/ } @requires),
+            is(scalar(grep { /^\(xCAT-selinux >= 4:2\.21\.0 if selinux-policy-targeted\)$/ } @requires),
                 $want, "$pkg built for $name " . ($want ? 'requires' : 'does not require') . ' xCAT-selinux');
         }
     }

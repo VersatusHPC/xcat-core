@@ -927,3 +927,6 @@ func (m *Manager) tries() int {
 	}
 	return m.Tries
 }
+
+// etcdQuorum is not implemented yet.
+func etcdQuorum(data []byte, targetIP string) error { return nil }

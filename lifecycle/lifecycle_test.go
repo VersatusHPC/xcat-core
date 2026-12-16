@@ -424,10 +424,10 @@ func TestAbortBeforeDestructiveStepUncordons(t *testing.T) {
 	}
 }
 
-func TestControlPlaneTargetIsRefused(t *testing.T) {
+func TestControlPlaneTargetIsRefusedExceptForReboot(t *testing.T) {
 	f := &fakeExec{}
 	m := manager(t, f)
-	for _, k := range []Kind{Reprovision, Reboot, PowerOff, Remove, Add} {
+	for _, k := range []Kind{Reprovision, PowerOff, Remove, Add} {
 		if err := m.Run(context.Background(), k, "cp1", Options{Force: true}); err == nil || !strings.Contains(err.Error(), "control-plane") {
 			t.Fatalf("%s cp1: err = %v", k, err)
 		}

@@ -154,6 +154,12 @@ sub update_file {
     return 1;
 }
 
+# nodeset on the master rewrites the node boot scripts in place. httpd on a service node takes the
+# length of its reply from stat(), so a cached attribute sends the length of the old script.
+# Only file attributes: actimeo=0 also drops the directory cache, and a stat then sends
+# GETATTR for the directories of the path as well.
+my $TFTPDIR_NO_ATTR_CACHE = 'acregmin=0,acregmax=0';
+
 #-------------------------------------------------------------------------------
 
 =head3 tftpdir_mount_options
@@ -170,7 +176,33 @@ sub update_file {
 #-------------------------------------------------------------------------------
 sub tftpdir_mount_options {
     my ($nfsv4) = @_;
-    return $nfsv4 ? 'vers=4,rw,nolock' : 'rw,nolock';
+    my $options = $nfsv4 ? 'vers=4,rw,nolock' : 'rw,nolock';
+    return "$options,$TFTPDIR_NO_ATTR_CACHE";
+}
+
+#-------------------------------------------------------------------------------
+
+=head3 tftpdir_mount_command
+
+    Descriptions:
+        Return the command with which a service node mounts the tftpdir of its master.
+    Arguments:
+        $tftphost:     the NFS server of the tftpdir
+        $tftpdir:      the tftpdir, the same path on both sides
+        $nfsv4:        true to ask for NFS version 4
+        $selinux_mode: the SELinux mode of the service node, or undef
+    Returns:
+        The mount command
+
+=cut
+
+#-------------------------------------------------------------------------------
+sub tftpdir_mount_command {
+    my ($tftphost, $tftpdir, $nfsv4, $selinux_mode) = @_;
+    require xCAT::SELinux;
+    my $options = xCAT::SELinux->nfs_mount_options(tftpdir_mount_options($nfsv4),
+        'tftpdir_t', $selinux_mode);
+    return "mount -o $options $tftphost:$tftpdir $tftpdir";
 }
 
 #-------------------------------------------------------------------------------
@@ -188,7 +220,7 @@ sub tftpdir_mount_options {
 
 #-------------------------------------------------------------------------------
 sub tftpdir_fstab_options {
-    return 'timeo=14,intr';
+    return "timeo=14,intr,$TFTPDIR_NO_ATTR_CACHE";
 }
 
 1;

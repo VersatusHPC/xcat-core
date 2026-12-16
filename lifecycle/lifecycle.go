@@ -60,12 +60,18 @@ var plans = map[Kind][]string{
 }
 
 // A control plane runs an etcd member, so its reboot first checks that the other members
-// keep a quorum, and ends only when its own member is healthy again. Other operations on a
+// keep a quorum, and ends only when its own member is healthy again. A reset gives etcd no
+// time to hand over leadership, so etcd-leader moves it first. Other operations on a
 // control plane need an etcd member change and stay out of scope.
-var controlPlaneReboot = []string{"check", "etcd-quorum", "cordon", "drain", "reset", "wait-ready", "wait-etcd", "uncordon"}
+var controlPlaneReboot = []string{"check", "etcd-quorum", "cordon", "drain", "etcd-leader", "reset", "wait-ready", "wait-etcd", "uncordon"}
 
-// etcdHealthCmd is the Kubespray wrapper of etcdctl with the admin certificate of the host.
-var etcdHealthCmd = []string{"/usr/local/bin/etcdctl.sh", "endpoint", "health", "--cluster", "-w", "json"}
+// etcdctl.sh is the Kubespray wrapper of etcdctl with the admin certificate of the host.
+const etcdctl = "/usr/local/bin/etcdctl.sh"
+
+var (
+	etcdHealthCmd = []string{etcdctl, "endpoint", "health", "--cluster", "-w", "json"}
+	etcdStatusCmd = []string{etcdctl, "endpoint", "status", "--cluster", "-w", "json"}
+)
 
 // A parked node is already drained or fenced. Its pods may be stuck on a dead kubelet,
 // so a drain would only time out.
@@ -555,6 +561,10 @@ func (m *Manager) step(ctx context.Context, j *Journal, step string) error {
 		if err != nil {
 			return fmt.Errorf("%w: etcd: %v", ErrUnsafe, err)
 		}
+	case "etcd-leader":
+		if err := m.moveEtcdLeader(ctx); err != nil {
+			return fmt.Errorf("%w: etcd: %v", ErrUnsafe, err)
+		}
 	case "wait-etcd":
 		return m.waitEtcd(ctx, n)
 	case "slurm-drain":
@@ -617,12 +627,17 @@ func (m *Manager) waitReady(ctx context.Context, j *Journal) error {
 	}
 }
 
-// etcdHealth reads the health of every etcd member from the first control plane that gives
-// a JSON answer. etcdctl exits 1 when a member is down and still prints the list.
+// etcdHealth reads the health of every etcd member.
 func (m *Manager) etcdHealth(ctx context.Context) ([]byte, error) {
+	return m.etcdJSON(ctx, etcdHealthCmd)
+}
+
+// etcdJSON runs etcdctl on the first control plane that gives a JSON answer. etcdctl exits
+// 1 when a member is down and still prints the list.
+func (m *Manager) etcdJSON(ctx context.Context, cmd []string) ([]byte, error) {
 	var lastErr error
 	for _, cp := range m.cps {
-		argv := append([]string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=10", cp}, etcdHealthCmd...)
+		argv := append([]string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=10", cp}, cmd...)
 		out, err := m.Exec.Run(ctx, "", "ssh", argv...)
 		var list []json.RawMessage
 		if json.Unmarshal(out, &list) == nil {
@@ -684,13 +699,87 @@ func parseEtcdHealth(data []byte) (map[string]bool, error) {
 	}
 	ms := map[string]bool{}
 	for _, e := range list {
-		host := strings.TrimPrefix(strings.TrimPrefix(e.Endpoint, "https://"), "http://")
-		if h, _, err := net.SplitHostPort(host); err == nil {
-			host = h
-		}
-		ms[host] = e.Health
+		ms[endpointHost(e.Endpoint)] = e.Health
 	}
 	return ms, nil
+}
+
+// moveEtcdLeader hands etcd leadership from the target to another member, when the target
+// leads. move-leader must go to the leader's own endpoint.
+func (m *Manager) moveEtcdLeader(ctx context.Context) error {
+	out, err := m.etcdJSON(ctx, etcdStatusCmd)
+	if err != nil {
+		return err
+	}
+	lead, members, err := etcdLeader(out)
+	if err != nil || lead != m.target.IP {
+		return err
+	}
+	var others []string
+	for ip := range members {
+		if ip != lead {
+			others = append(others, ip)
+		}
+	}
+	if len(others) == 0 {
+		return errors.New("no other member to take the leadership")
+	}
+	sort.Strings(others)
+	to := others[0]
+	ep := "https://" + net.JoinHostPort(lead, "2379")
+	m.logf("%s: etcd leader; moving leadership to %s (%s)", m.target.Name, to, members[to])
+	if _, err := m.etcdJSON(ctx, []string{etcdctl, "--endpoints", ep, "move-leader", members[to]}); err != nil {
+		m.logf("%s: move-leader: %v", m.target.Name, err)
+	}
+	if out, err = m.etcdJSON(ctx, etcdStatusCmd); err != nil {
+		return err
+	}
+	if lead, _, err = etcdLeader(out); err != nil {
+		return err
+	}
+	if lead == m.target.IP {
+		return fmt.Errorf("the leader is still %s after move-leader", lead)
+	}
+	m.logf("%s: etcd leader is %s", m.target.Name, lead)
+	return nil
+}
+
+// etcdLeader returns the IP of the leader and the hex member ID of each member IP. data is
+// the output of etcdctl endpoint status --cluster -w json.
+func etcdLeader(data []byte) (string, map[string]string, error) {
+	var list []struct {
+		Endpoint string
+		Status   struct {
+			Header struct {
+				MemberID uint64 `json:"member_id"`
+			} `json:"header"`
+			Leader uint64 `json:"leader"`
+		}
+	}
+	if err := json.Unmarshal(data, &list); err != nil {
+		return "", nil, fmt.Errorf("etcd status: %v", err)
+	}
+	members := map[string]string{}
+	lead := ""
+	for _, e := range list {
+		ip := endpointHost(e.Endpoint)
+		members[ip] = strconv.FormatUint(e.Status.Header.MemberID, 16)
+		if e.Status.Header.MemberID == e.Status.Leader {
+			lead = ip
+		}
+	}
+	if len(list) == 0 || lead == "" {
+		return "", nil, fmt.Errorf("etcd status names no leader among %d members", len(list))
+	}
+	return lead, members, nil
+}
+
+func endpointHost(ep string) string {
+	host := strings.TrimPrefix(strings.TrimPrefix(ep, "https://"), "http://")
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		return h
+	}
+	return host
 }
 
 // waitEtcd polls until the etcd member of node is healthy again.
@@ -1063,6 +1152,3 @@ func (m *Manager) tries() int {
 	}
 	return m.Tries
 }
-
-// etcdLeader is not implemented yet.
-func etcdLeader(data []byte) (string, map[string]string, error) { return "", nil, nil }

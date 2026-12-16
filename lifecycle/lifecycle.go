@@ -60,10 +60,16 @@ var plans = map[Kind][]string{
 }
 
 // A control plane runs an etcd member, so its reboot first checks that the other members
-// keep a quorum, and ends only when its own member is healthy again. A reset gives etcd no
-// time to hand over leadership, so etcd-leader moves it first. Other operations on a
-// control plane need an etcd member change and stay out of scope.
-var controlPlaneReboot = []string{"check", "etcd-quorum", "cordon", "drain", "etcd-leader", "reset", "wait-ready", "wait-etcd", "uncordon"}
+// keep a quorum, and ends only when its own member is healthy again. etcd-leader moves the
+// leadership away first, so no election waits for the timeout. os-reboot shuts the OS
+// down: after a reset the peers hold dead connections to the member, and the other
+// apiservers answer slowly for seconds. Other operations on a control plane need an etcd
+// member change and stay out of scope.
+var controlPlaneReboot = []string{"check", "etcd-quorum", "cordon", "drain", "etcd-leader", "os-reboot", "wait-ready", "wait-etcd", "uncordon"}
+
+// osReboot schedules the reboot. systemd-run returns before the shutdown starts, so a
+// failed ssh means no reboot is coming and a reset is safe.
+var osReboot = []string{"systemd-run", "--on-active=2", "systemctl", "reboot"}
 
 // etcdctl.sh is the Kubespray wrapper of etcdctl with the admin certificate of the host.
 const etcdctl = "/usr/local/bin/etcdctl.sh"
@@ -78,7 +84,7 @@ var (
 var parkedReprovision = []string{"delete", "nodeset", "boot", "wait-ssh", "join", "wait-ready", "uncordon"}
 
 // After one of these steps the node no longer runs its workload, so a failure cannot roll back.
-var destructive = map[string]bool{"delete": true, "nodeset": true, "boot": true, "reset": true, "off": true, "on": true}
+var destructive = map[string]bool{"delete": true, "nodeset": true, "boot": true, "reset": true, "os-reboot": true, "off": true, "on": true}
 
 const (
 	outOfService = "node.kubernetes.io/out-of-service"
@@ -540,6 +546,13 @@ func (m *Manager) step(ctx context.Context, j *Journal, step string) error {
 	case "boot", "reset", "off", "on":
 		_, err := m.xcatExec().Run(ctx, "", "rpower", n, step)
 		return err
+	case "os-reboot":
+		argv := append([]string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=10", n}, osReboot...)
+		if _, err := m.Exec.Run(ctx, "", "ssh", argv...); err != nil {
+			m.logf("%s: OS reboot not scheduled (%v); rpower reset", n, err)
+			_, err = m.xcatExec().Run(ctx, "", "rpower", n, "reset")
+			return err
+		}
 	case "kubeadm-reset":
 		// The node may already be broken; this step only cleans up what it can.
 		if _, err := m.Exec.Run(ctx, "", "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", n, "kubeadm", "reset", "-f"); err != nil {

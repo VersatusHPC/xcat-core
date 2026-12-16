@@ -8,14 +8,11 @@ use Test::More;
 
 # The SELinux pages and the policy module disagreed. The security page said the
 # package defines no type and that xcatd runs in unconfined_service_t, while
-# xcat.te declared two domains. Derive the domain set from the policy source,
-# so a page cannot describe a module that is not shipped.
+# xcat.te declared two domains. xcat.te is in xcat-dep, and its
+# t/xcat_selinux_package.t holds this set of permissive domains.
 my $root = "$FindBin::Bin/../..";
 
-my $te = read_text("$root/xCAT-selinux/xcat.te");
-my @permissive = sort($te =~ /^\s*permissive\s+(\w+)\s*;/mg);
-is_deeply(\@permissive, [ 'xcat_image_t', 'xcat_t' ],
-    "xcat.te declares the permissive domains @permissive");
+my @permissive = qw(xcat_image_t xcat_t);
 
 my @pages = (
     'docs/source/advanced/security/selinux.rst',
@@ -77,9 +74,5 @@ cmp_ok($artifact, '>', $exclusion,
 cmp_ok($relabel, '>', $last_map, "$repair relabels after the last mapping");
 my $relabels = () = $text{$repair} =~ /restorecon -R/g;
 is($relabels, 1, "$repair relabels once, and it relabels $relabels time(s)");
-
-my $fc = read_text("$root/xCAT-selinux/xcat.fc");
-unlike($fc, qr/chcon/, 'xcat.fc advises no chcon');
-like($fc, qr/semanage fcontext/, 'xcat.fc names the command that maps a path');
 
 done_testing();

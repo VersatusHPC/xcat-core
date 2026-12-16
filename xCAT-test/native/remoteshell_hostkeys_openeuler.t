@@ -65,7 +65,7 @@ write_binary("$tmp/bin/systemctl", "#!/bin/sh\nprintf '%s\\n' \"\$*\" >> \"\$XCA
 write_binary("$tmp/bin/sleep", "#!/bin/sh\nexit 0\n");
 for my $command (qw(chown chmod)) {
     write_binary("$tmp/bin/$command", "#!/bin/bash\n" .
-        'if [ "$XCAT_KEY_FAIL_COMMAND" = "${0##*/}" ] && [[ "${!#}" = "/etc/ssh/ssh_host_${XCAT_KEY_FAIL_TYPE}_key" ]]; then exit 42; fi' . "\n" .
+        'if [ "$XCAT_KEY_FAIL_COMMAND" = "${0##*/}" ] && [[ "${!#}" = "/etc/ssh/.ssh_host_${XCAT_KEY_FAIL_TYPE}_key.xcatnew" ]]; then exit 42; fi' . "\n" .
         'exec /usr/bin/' . $command . ' "$@"' . "\n");
 }
 for my $name (qw(namespace getcredentials.awk allowcred.awk logger systemctl sleep chown chmod)) {

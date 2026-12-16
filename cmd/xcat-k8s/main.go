@@ -14,6 +14,7 @@
 //
 //	xcat-k8s reprovision [flags] NODE   cordon, drain, delete, nodeset+rpower boot, rejoin, uncordon
 //	xcat-k8s reboot      [flags] NODE   cordon, drain, rpower reset, wait Ready, uncordon
+//	                                    (a control plane: etcd quorum first, its member healthy last)
 //	xcat-k8s poweroff    [flags] NODE   cordon, drain, rpower off (node stays parked)
 //	xcat-k8s poweron     [flags] NODE   rpower on, wait Ready, uncordon
 //	xcat-k8s add         [flags] NODE   nodeset+rpower boot, join with Kubespray scale.yml, uncordon

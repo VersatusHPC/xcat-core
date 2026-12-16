@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -57,6 +58,14 @@ var plans = map[Kind][]string{
 	Remove:      {"check", "cordon", "drain", "delete", "kubeadm-reset", "off"},
 	Fence:       {"record", "cordon", "off", "taint", "park"},
 }
+
+// A control plane runs an etcd member, so its reboot first checks that the other members
+// keep a quorum, and ends only when its own member is healthy again. Other operations on a
+// control plane need an etcd member change and stay out of scope.
+var controlPlaneReboot = []string{"check", "etcd-quorum", "cordon", "drain", "reset", "wait-ready", "wait-etcd", "uncordon"}
+
+// etcdHealthCmd is the Kubespray wrapper of etcdctl with the admin certificate of the host.
+var etcdHealthCmd = []string{"/usr/local/bin/etcdctl.sh", "endpoint", "health", "--cluster", "-w", "json"}
 
 // A parked node is already drained or fenced. Its pods may be stuck on a dead kubelet,
 // so a drain would only time out.
@@ -150,7 +159,7 @@ func (m *Manager) Run(ctx context.Context, kind Kind, node string, o Options) er
 	if _, ok := plans[kind]; !ok {
 		return fmt.Errorf("unknown operation %q", kind)
 	}
-	if err := m.load(ctx, node); err != nil {
+	if err := m.load(ctx, kind, node); err != nil {
 		return err
 	}
 	if m.ReservedBy != nil {
@@ -177,7 +186,8 @@ func (m *Manager) Run(ctx context.Context, kind Kind, node string, o Options) er
 
 // Resume continues an interrupted operation on node from its first unfinished step.
 func (m *Manager) Resume(ctx context.Context, node string) error {
-	if err := m.load(ctx, node); err != nil {
+	// The journal holds the kind; Run admits only a reboot on a control plane.
+	if err := m.load(ctx, Reboot, node); err != nil {
 		return err
 	}
 	unlock, err := m.lock()
@@ -206,7 +216,8 @@ func (m *Manager) Resume(ctx context.Context, node string) error {
 
 // Abort drops an interrupted operation that has not reached a destructive step, and uncordons the node.
 func (m *Manager) Abort(ctx context.Context, node string) error {
-	if err := m.load(ctx, node); err != nil {
+	// The journal holds the kind; Run admits only a reboot on a control plane.
+	if err := m.load(ctx, Reboot, node); err != nil {
 		return err
 	}
 	j, err := m.readJournal(node)
@@ -246,8 +257,10 @@ func (m *Manager) List() ([]Journal, error) {
 	return js, nil
 }
 
-// load reads the control planes and the target node from xCAT. The target must be a worker.
-func (m *Manager) load(ctx context.Context, node string) error {
+// load reads the control planes and the target node from xCAT. The target must be a worker,
+// or a control plane for a reboot. A target control plane is left out of m.cps: kubectl and
+// etcdctl run on the others while it reboots.
+func (m *Manager) load(ctx context.Context, kind Kind, node string) error {
 	ns, err := m.Nodes.ListNodes(ctx, m.CPGroup+","+m.WorkerGroup+","+node)
 	if err != nil {
 		return err
@@ -257,16 +270,19 @@ func (m *Manager) load(ctx context.Context, node string) error {
 	for _, n := range ns {
 		if n.Name == node {
 			m.target, found = n, true
-		} else if n.InGroup(m.CPGroup) {
+		}
+		if n.Name != node && n.InGroup(m.CPGroup) {
 			m.cps = append(m.cps, n.Name)
 		}
 	}
 	switch {
 	case !found:
 		return fmt.Errorf("%s is not an xCAT node", node)
-	case m.target.InGroup(m.CPGroup):
-		return fmt.Errorf("%s is a control-plane node (group %s); only workers are in scope", node, m.CPGroup)
-	case !m.target.InGroup(m.WorkerGroup):
+	case m.target.InGroup(m.CPGroup) && kind != Reboot:
+		return fmt.Errorf("%s is a control-plane node (group %s); only reboot is in scope for it", node, m.CPGroup)
+	case m.target.InGroup(m.CPGroup) && m.target.IP == "":
+		return fmt.Errorf("%s has no ip in xCAT; its etcd member cannot be found", node)
+	case !m.target.InGroup(m.CPGroup) && !m.target.InGroup(m.WorkerGroup):
 		return fmt.Errorf("%s is not in xCAT group %s; add it with: chdef %s -p groups=%s", node, m.WorkerGroup, node, m.WorkerGroup)
 	case len(m.cps) == 0:
 		return fmt.Errorf("no control-plane node in xCAT group %s", m.CPGroup)
@@ -344,7 +360,11 @@ func (m *Manager) admit(kind Kind, node string, force bool) (*Journal, error) {
 	if len(busy) >= max {
 		return nil, fmt.Errorf("%w: %s; at most %d at a time", ErrConflict, strings.Join(busy, ", "), max)
 	}
-	j := &Journal{Kind: kind, Node: node, Steps: m.withSlurm(kind, plans[kind]), PID: m.PID, Force: force, Started: time.Now().UTC()}
+	steps := plans[kind]
+	if m.target.InGroup(m.CPGroup) {
+		steps = controlPlaneReboot
+	}
+	j := &Journal{Kind: kind, Node: node, Steps: m.withSlurm(kind, steps), PID: m.PID, Force: force, Started: time.Now().UTC()}
 	return j, m.record(j)
 }
 
@@ -526,6 +546,17 @@ func (m *Manager) step(ctx context.Context, j *Journal, step string) error {
 		return m.join(ctx, n)
 	case "wait-ready":
 		return m.waitReady(ctx, j)
+	case "etcd-quorum":
+		// Not overridden by Force: a reboot without a quorum stops the API of every node.
+		out, err := m.etcdHealth(ctx)
+		if err == nil {
+			err = etcdQuorum(out, m.target.IP)
+		}
+		if err != nil {
+			return fmt.Errorf("%w: etcd: %v", ErrUnsafe, err)
+		}
+	case "wait-etcd":
+		return m.waitEtcd(ctx, n)
 	case "slurm-drain":
 		return m.slurmDrain(ctx, j)
 	case "slurm-resume":
@@ -581,6 +612,111 @@ func (m *Manager) waitReady(ctx context.Context, j *Journal) error {
 		}
 		if i >= tries {
 			return fmt.Errorf("%s not Ready on a new boot after %d polls (last: %s)", j.Node, tries, last)
+		}
+		m.sleep(ctx)
+	}
+}
+
+// etcdHealth reads the health of every etcd member from the first control plane that gives
+// a JSON answer. etcdctl exits 1 when a member is down and still prints the list.
+func (m *Manager) etcdHealth(ctx context.Context) ([]byte, error) {
+	var lastErr error
+	for _, cp := range m.cps {
+		argv := append([]string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=10", cp}, etcdHealthCmd...)
+		out, err := m.Exec.Run(ctx, "", "ssh", argv...)
+		var list []json.RawMessage
+		if json.Unmarshal(out, &list) == nil {
+			return out, nil
+		}
+		if err == nil {
+			err = fmt.Errorf("no JSON from %s: %q", cp, out)
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = errors.New("no other control plane to ask")
+	}
+	return nil, lastErr
+}
+
+// etcdQuorum returns nil when the etcd members other than the one at targetIP are
+// healthy enough to keep a quorum without it. data is the output of
+// etcdctl endpoint health --cluster -w json.
+func etcdQuorum(data []byte, targetIP string) error {
+	ms, err := parseEtcdHealth(data)
+	if err != nil {
+		return err
+	}
+	if _, ok := ms[targetIP]; !ok {
+		return fmt.Errorf("no etcd member at %s", targetIP)
+	}
+	healthy := 0
+	var down []string
+	for ip, h := range ms {
+		switch {
+		case ip == targetIP:
+		case h:
+			healthy++
+		default:
+			down = append(down, ip)
+		}
+	}
+	need := len(ms)/2 + 1
+	if healthy < need {
+		sort.Strings(down)
+		return fmt.Errorf("%d of %d members would stay healthy, a quorum needs %d (down: %s)",
+			healthy, len(ms), need, strings.Join(down, ", "))
+	}
+	return nil
+}
+
+// parseEtcdHealth maps the IP of each member endpoint to its health.
+func parseEtcdHealth(data []byte) (map[string]bool, error) {
+	var list []struct {
+		Endpoint string `json:"endpoint"`
+		Health   bool   `json:"health"`
+	}
+	if err := json.Unmarshal(data, &list); err != nil {
+		return nil, fmt.Errorf("etcd health: %v", err)
+	}
+	if len(list) == 0 {
+		return nil, errors.New("etcd health lists no member")
+	}
+	ms := map[string]bool{}
+	for _, e := range list {
+		host := strings.TrimPrefix(strings.TrimPrefix(e.Endpoint, "https://"), "http://")
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		ms[host] = e.Health
+	}
+	return ms, nil
+}
+
+// waitEtcd polls until the etcd member of node is healthy again.
+func (m *Manager) waitEtcd(ctx context.Context, n string) error {
+	tries := m.tries()
+	var last string
+	for i := 1; ; i++ {
+		out, err := m.etcdHealth(ctx)
+		var ms map[string]bool
+		if err == nil {
+			ms, err = parseEtcdHealth(out)
+		}
+		switch {
+		case err != nil:
+			last = err.Error()
+		case ms[m.target.IP]:
+			m.logf("%s: etcd member %s healthy", n, m.target.IP)
+			return nil
+		default:
+			last = "member " + m.target.IP + " not healthy"
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if i >= tries {
+			return fmt.Errorf("etcd member of %s not healthy after %d polls (last: %s)", n, tries, last)
 		}
 		m.sleep(ctx)
 	}
@@ -927,6 +1063,3 @@ func (m *Manager) tries() int {
 	}
 	return m.Tries
 }
-
-// etcdQuorum is not implemented yet.
-func etcdQuorum(data []byte, targetIP string) error { return nil }

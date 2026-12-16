@@ -35,7 +35,9 @@ func etcdHealth(up map[string]bool) string {
 	return "[" + strings.Join(parts, ",") + "]"
 }
 
+// cpManager adds a last rule: cp3 leads etcd unless the test's own rule says otherwise.
 func cpManager(t *testing.T, f *fakeExec) *Manager {
+	f.on("endpoint status --cluster -w json", etcdStatus("192.0.2.13"), nil)
 	m := manager(t, f)
 	m.Nodes = threeCPs()
 	return m
@@ -189,6 +191,83 @@ func TestEtcdQuorum(t *testing.T) {
 		t.Error("garbage accepted")
 	}
 	if err := etcdQuorum([]byte("[]"), "192.0.2.12"); err == nil {
+		t.Error("no members accepted")
+	}
+}
+
+const statusCmd = "endpoint status --cluster -w json"
+
+// Member IDs from xcat141; the one of .11 is above the int64 range.
+var memberID = map[string]uint64{"192.0.2.11": 17634423183429405990, "192.0.2.12": 13669764160170479184, "192.0.2.13": 3376878673635343379}
+
+// etcdStatus is the output of etcdctl endpoint status --cluster -w json.
+func etcdStatus(leaderIP string) string {
+	var parts []string
+	for _, ip := range []string{"192.0.2.13", "192.0.2.12", "192.0.2.11"} {
+		parts = append(parts, fmt.Sprintf(`{"Endpoint":"https://%s:2379","Status":{"header":{"cluster_id":14423885033121906083,"member_id":%d,"raft_term":4},"leader":%d,"raftTerm":4}}`,
+			ip, memberID[ip], memberID[leaderIP]))
+	}
+	return "[" + strings.Join(parts, ",") + "]"
+}
+
+func TestControlPlaneRebootMovesEtcdLeadershipBeforeTheReset(t *testing.T) {
+	f := (&fakeExec{}).
+		seq("kubectl get node cp1", nodeJSON("cp1", true, "old"), nodeJSON("cp1", true, "new")).
+		on(healthCmd, etcdHealth(nil), nil).
+		seq(statusCmd, etcdStatus("192.0.2.11"), etcdStatus("192.0.2.12"))
+	m := cpManager(t, f)
+	if err := m.Run(context.Background(), Reboot, "cp1", Options{}); err != nil {
+		t.Fatal(err)
+	}
+	f.inOrder(t, "kubectl drain cp1", statusCmd,
+		"--endpoints https://192.0.2.11:2379 move-leader bdb4c2140253ce50", statusCmd, "rpower cp1 reset")
+}
+
+func TestControlPlaneRebootOfAFollowerDoesNotMoveTheLeader(t *testing.T) {
+	f := (&fakeExec{}).
+		seq("kubectl get node cp2", nodeJSON("cp2", true, "old"), nodeJSON("cp2", true, "new")).
+		on(healthCmd, etcdHealth(nil), nil).
+		on(statusCmd, etcdStatus("192.0.2.11"), nil)
+	m := cpManager(t, f)
+	if err := m.Run(context.Background(), Reboot, "cp2", Options{}); err != nil {
+		t.Fatal(err)
+	}
+	f.never(t, "move-leader")
+	f.inOrder(t, statusCmd, "rpower cp2 reset")
+}
+
+func TestControlPlaneRebootIsRefusedWhenTheLeaderDoesNotMove(t *testing.T) {
+	f := (&fakeExec{}).
+		on("kubectl get node cp1", nodeJSON("cp1", true, "old"), nil).
+		on(healthCmd, etcdHealth(nil), nil).
+		on(statusCmd, etcdStatus("192.0.2.11"), nil)
+	m := cpManager(t, f)
+	err := m.Run(context.Background(), Reboot, "cp1", Options{})
+	if !errors.Is(err, ErrUnsafe) || !strings.Contains(err.Error(), "leader") {
+		t.Fatalf("err = %v", err)
+	}
+	f.never(t, "rpower")
+	f.inOrder(t, "move-leader", "kubectl uncordon cp1")
+	if _, ok := readJournal(t, m, "cp1"); ok {
+		t.Fatal("journal left after a refusal")
+	}
+}
+
+func TestEtcdLeader(t *testing.T) {
+	lead, members, err := etcdLeader([]byte(etcdStatus("192.0.2.11")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lead != "192.0.2.11" {
+		t.Fatalf("leader = %q", lead)
+	}
+	if members["192.0.2.11"] != "f4ba0e7443390d26" || members["192.0.2.13"] != "2edd15431fa07c13" || len(members) != 3 {
+		t.Fatalf("members = %v", members)
+	}
+	if _, _, err := etcdLeader([]byte(`[{"Endpoint":"https://192.0.2.11:2379","Status":{"header":{"member_id":1},"leader":9}}]`)); err == nil {
+		t.Error("a leader outside the list accepted")
+	}
+	if _, _, err := etcdLeader([]byte("[]")); err == nil {
 		t.Error("no members accepted")
 	}
 }

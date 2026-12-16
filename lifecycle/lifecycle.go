@@ -1063,3 +1063,6 @@ func (m *Manager) tries() int {
 	}
 	return m.Tries
 }
+
+// etcdLeader is not implemented yet.
+func etcdLeader(data []byte) (string, map[string]string, error) { return "", nil, nil }

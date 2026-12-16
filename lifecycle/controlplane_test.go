@@ -53,7 +53,7 @@ func TestControlPlaneRebootChecksEtcdQuorumBeforeTheCordon(t *testing.T) {
 	if err := m.Run(context.Background(), Reboot, "cp2", Options{}); err != nil {
 		t.Fatal(err)
 	}
-	f.inOrder(t, healthCmd, "kubectl cordon cp2", "kubectl drain cp2", "rpower cp2 reset",
+	f.inOrder(t, healthCmd, "kubectl cordon cp2", "kubectl drain cp2", "cp2 "+softReboot,
 		"kubectl get node cp2", healthCmd, "kubectl uncordon cp2")
 	if _, ok := readJournal(t, m, "cp2"); ok {
 		t.Fatal("journal left after a finished reboot")
@@ -70,7 +70,7 @@ func TestControlPlaneRebootNeverAsksTheTargetForTheAPIOrEtcd(t *testing.T) {
 	}
 	for _, c := range f.calls {
 		f := strings.Fields(c)
-		if f[0] == "ssh" && len(f) > 5 && f[5] == "cp1" {
+		if f[0] == "ssh" && len(f) > 5 && f[5] == "cp1" && !strings.HasSuffix(c, softReboot) {
 			t.Fatalf("ran on the target control plane: %q", c)
 		}
 	}
@@ -86,7 +86,7 @@ func TestControlPlaneRebootIsRefusedWhenItWouldBreakQuorum(t *testing.T) {
 		if !errors.Is(err, ErrUnsafe) || !strings.Contains(err.Error(), "etcd") {
 			t.Fatalf("force=%v: err = %v", force, err)
 		}
-		f.never(t, "kubectl cordon", "kubectl drain", "rpower")
+		f.never(t, "kubectl cordon", "kubectl drain", "rpower", "reboot")
 		if _, ok := readJournal(t, m, "cp2"); ok {
 			t.Fatalf("force=%v: journal left after a refusal", force)
 		}
@@ -102,7 +102,7 @@ func TestControlPlaneRebootOfAnUnhealthyMemberKeepsQuorum(t *testing.T) {
 	if err := m.Run(context.Background(), Reboot, "cp2", Options{}); err != nil {
 		t.Fatal(err)
 	}
-	f.inOrder(t, "rpower cp2 reset", "kubectl uncordon cp2")
+	f.inOrder(t, "cp2 "+softReboot, "kubectl uncordon cp2")
 }
 
 func TestControlPlaneRebootRefusesWhenEtcdCannotBeRead(t *testing.T) {
@@ -135,7 +135,7 @@ func TestControlPlaneRebootWaitsForItsEtcdMemberBeforeTheUncordon(t *testing.T) 
 	if n != 4 {
 		t.Fatalf("etcd health read %d times, want 4 (check + 3 polls)", n)
 	}
-	f.inOrder(t, "rpower cp2 reset", healthCmd, "kubectl uncordon cp2")
+	f.inOrder(t, "cp2 "+softReboot, healthCmd, "kubectl uncordon cp2")
 }
 
 func TestControlPlaneEtcdThatDoesNotRecoverKeepsTheNodeCordoned(t *testing.T) {
@@ -220,7 +220,7 @@ func TestControlPlaneRebootMovesEtcdLeadershipBeforeTheReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.inOrder(t, "kubectl drain cp1", statusCmd,
-		"--endpoints https://192.0.2.11:2379 move-leader bdb4c2140253ce50", statusCmd, "rpower cp1 reset")
+		"--endpoints https://192.0.2.11:2379 move-leader bdb4c2140253ce50", statusCmd, "cp1 "+softReboot)
 }
 
 func TestControlPlaneRebootOfAFollowerDoesNotMoveTheLeader(t *testing.T) {
@@ -233,7 +233,7 @@ func TestControlPlaneRebootOfAFollowerDoesNotMoveTheLeader(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.never(t, "move-leader")
-	f.inOrder(t, statusCmd, "rpower cp2 reset")
+	f.inOrder(t, statusCmd, "cp2 "+softReboot)
 }
 
 func TestControlPlaneRebootIsRefusedWhenTheLeaderDoesNotMove(t *testing.T) {
@@ -246,7 +246,7 @@ func TestControlPlaneRebootIsRefusedWhenTheLeaderDoesNotMove(t *testing.T) {
 	if !errors.Is(err, ErrUnsafe) || !strings.Contains(err.Error(), "leader") {
 		t.Fatalf("err = %v", err)
 	}
-	f.never(t, "rpower")
+	f.never(t, "rpower", "reboot")
 	f.inOrder(t, "move-leader", "kubectl uncordon cp1")
 	if _, ok := readJournal(t, m, "cp1"); ok {
 		t.Fatal("journal left after a refusal")
@@ -270,4 +270,42 @@ func TestEtcdLeader(t *testing.T) {
 	if _, _, err := etcdLeader([]byte("[]")); err == nil {
 		t.Error("no members accepted")
 	}
+}
+
+// softReboot is the command a control plane gets over ssh. systemd-run returns before the
+// shutdown starts, so its exit status says whether the reboot was scheduled.
+const softReboot = "systemd-run --on-active=2 systemctl reboot"
+
+func TestControlPlaneRebootIsAnOSRebootNotAReset(t *testing.T) {
+	f := (&fakeExec{}).
+		seq("kubectl get node cp2", nodeJSON("cp2", true, "old"), nodeJSON("cp2", true, "new")).
+		on(healthCmd, etcdHealth(nil), nil)
+	m := cpManager(t, f)
+	if err := m.Run(context.Background(), Reboot, "cp2", Options{}); err != nil {
+		t.Fatal(err)
+	}
+	f.inOrder(t, "ssh -o BatchMode=yes -o ConnectTimeout=10 cp2 "+softReboot, "kubectl get node cp2", "kubectl uncordon cp2")
+	f.never(t, "rpower")
+}
+
+func TestControlPlaneRebootResetsWhenTheOSRebootCannotBeScheduled(t *testing.T) {
+	f := (&fakeExec{}).
+		seq("kubectl get node cp2", nodeJSON("cp2", true, "old"), nodeJSON("cp2", true, "new")).
+		on(healthCmd, etcdHealth(nil), nil).
+		on(softReboot, "", errors.New("ssh: exit status 255: Connection timed out"))
+	m := cpManager(t, f)
+	if err := m.Run(context.Background(), Reboot, "cp2", Options{}); err != nil {
+		t.Fatal(err)
+	}
+	f.inOrder(t, softReboot, "rpower cp2 reset", "kubectl uncordon cp2")
+}
+
+func TestWorkerRebootIsStillAReset(t *testing.T) {
+	f := (&fakeExec{}).seq("kubectl get node w1", nodeJSON("w1", true, "old"), nodeJSON("w1", true, "new"))
+	m := cpManager(t, f)
+	if err := m.Run(context.Background(), Reboot, "w1", Options{}); err != nil {
+		t.Fatal(err)
+	}
+	f.inOrder(t, "rpower w1 reset")
+	f.never(t, "systemctl reboot", healthCmd)
 }

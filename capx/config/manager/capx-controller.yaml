@@ -1,0 +1,132 @@
+# capx-controller in the management cluster: two replicas on the control planes, one
+# active through the leader Lease. Create the Secret capx-controller-api first (README).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: capx-system
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: capx-controller
+  namespace: capx-system
+---
+# The cache of controller-runtime watches each type cluster-wide, so the read rights
+# are cluster-wide too. Secrets: bootstrap data and <cluster>-kubeconfig.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: capx-controller
+rules:
+- apiGroups: [infrastructure.cluster.x-k8s.io]
+  resources: [xcatmachines, xcatclusters]
+  verbs: [get, list, watch, patch]
+- apiGroups: [infrastructure.cluster.x-k8s.io]
+  resources: [xcatmachines/status, xcatclusters/status]
+  verbs: [get, patch]
+- apiGroups: [cluster.x-k8s.io]
+  resources: [machines]
+  verbs: [get, list, watch, patch]
+- apiGroups: [cluster.x-k8s.io]
+  resources: [clusters]
+  verbs: [get, list, watch]
+- apiGroups: [""]
+  resources: [secrets]
+  verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: capx-controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: capx-controller
+subjects:
+- kind: ServiceAccount
+  name: capx-controller
+  namespace: capx-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: capx-controller-leader-election
+  namespace: capx-system
+rules:
+- apiGroups: [coordination.k8s.io]
+  resources: [leases]
+  verbs: [get, list, watch, create, update, patch]
+- apiGroups: ["", events.k8s.io]
+  resources: [events]
+  verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: capx-controller-leader-election
+  namespace: capx-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: capx-controller-leader-election
+subjects:
+- kind: ServiceAccount
+  name: capx-controller
+  namespace: capx-system
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: capx-controller
+  namespace: capx-system
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app.kubernetes.io/name: capx-controller}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: capx-controller}
+    spec:
+      serviceAccountName: capx-controller
+      # Pool nodes are reinstalled by capx itself.
+      nodeSelector: {node-role.kubernetes.io/control-plane: ""}
+      tolerations:
+      - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels: {app.kubernetes.io/name: capx-controller}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+      - name: manager
+        # The lab imports this image into containerd on each control plane (README).
+        image: localhost/capx-controller:dev
+        imagePullPolicy: Never
+        command: [/capx-controller]
+        args:
+        - -api=https://192.168.141.1:8843
+        - -tls-server-name=xcat141-mn-tmp-k8s
+        - -token-file=/etc/capx-api/token
+        - -ca-file=/etc/capx-api/ca.pem
+        - -reservation-ttl=15m
+        - -poll=15s
+        - -leader-elect
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: [ALL]}
+        resources:
+          requests: {cpu: 20m, memory: 64Mi}
+          limits: {memory: 256Mi}
+        volumeMounts:
+        - {name: api, mountPath: /etc/capx-api, readOnly: true}
+      volumes:
+      - name: api
+        secret: {secretName: capx-controller-api}

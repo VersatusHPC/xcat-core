@@ -35,6 +35,9 @@ func Options(s *runtime.Scheme, leader bool) ctrl.Options {
 		LeaderElection:          leader,
 		LeaderElectionID:        "capx-controller.infrastructure.cluster.x-k8s.io",
 		LeaderElectionNamespace: LeaderElectionNamespace,
+		// main exits when Start returns, so the stopping replica gives the Lease up
+		// and the other replica does not wait for it to expire.
+		LeaderElectionReleaseOnCancel: true,
 	}
 }
 

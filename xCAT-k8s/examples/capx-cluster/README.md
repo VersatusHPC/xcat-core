@@ -8,7 +8,7 @@ cluster. Measured on the xcat141 lab (xcat-internal #462, Phase 4).
 | Part | Where it runs |
 |---|---|
 | `xcat-k8s serve` (infrastructure API) | the xCAT MN |
-| `capx-controller` (XCATCluster and XCATMachine controllers) | the xCAT MN, systemd unit |
+| `capx-controller` (XCATCluster and XCATMachine controllers) | the management cluster, Deployment on the control planes |
 | Cluster API core, kubeadm bootstrap and control plane, cert-manager | the management cluster |
 | capx osimage | `../capx-image/README.md` |
 
@@ -39,7 +39,14 @@ kubectl create namespace capx-system   # leader election Lease
 The ClusterRole aggregates into the Cluster API manager roles, so Cluster API can
 read and clone XCATCluster, XCATMachine and XCATMachineTemplate objects.
 
-## 3. capx-controller on the MN
+## 3. capx-controller
+
+Run it in the management cluster: `../../capx/config/manager/README.md`. The
+controller keeps no state of its own. After a restart or a leader change it finds each
+node and operation from the reservation owner, so a new leader does not start a second
+install.
+
+It can also run on the MN as a systemd unit, with a kubeconfig:
 
 ```
 go build -o /usr/local/bin/capx-controller ./cmd/capx-controller
@@ -53,9 +60,6 @@ systemd-run --unit capx-controller -p Restart=always -p RestartSec=5 \
 - `restorecon`: a binary built under `/root` and moved keeps its old SELinux type,
   and systemd cannot run it (`status=203/EXEC`, `Permission denied`).
 - `-tls-server-name`: the API certificate names only the MN host name.
-- `Restart=always`: the controller keeps no state of its own. After a restart it finds
-  each node and operation from the reservation owner, so a crash during an install
-  does not start a second install.
 
 ## 4. A workload cluster
 
@@ -98,8 +102,8 @@ another Ready control plane whose `kube-vip-<node>` pod is Ready, and removes th
 lease duration later. The kubeadm control-plane provider removes the etcd member only
 after the other pre-terminate hooks are gone. With no target, or after 3 min without the
 workload cluster, capx removes the hook and the move works as before. capx reads the
-Secret `<cluster>-kubeconfig`, the Cluster, and patches Machines: give its account these
-rights.
+Secret `<cluster>-kubeconfig`, the Cluster, and patches Machines. The ServiceAccount in
+`capx/config/manager/capx-controller.yaml` has these rights.
 
 Each Kubernetes version has its own osimage: the kubelet and kubeadm come from the
 otherpkgs repo of the image (`../capx-image/README.md`, one repo directory per version).

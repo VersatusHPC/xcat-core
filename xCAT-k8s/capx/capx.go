@@ -202,7 +202,26 @@ func (r *Reconciler) follow(ctx context.Context, m *Machine) (Result, error) {
 		m.Status.ProviderID = ProviderID(m.Status.Node)
 		m.Status.Operation, m.Status.Phase, m.Status.Ready = "", PhaseProvisioned, true
 		return r.renewal(), nil
-	case infra.Failed, infra.Interrupted:
+	case infra.Interrupted:
+		if op.Step != "bootstrap" && m.Bootstrap != nil {
+			n, err := r.interrupted(ctx, m)
+			if err != nil {
+				return Result{}, err
+			}
+			if n >= MaxInterruptedProvisions {
+				m.Status.Operation = ""
+				fail(m, "ProvisionFailed", "operation %s on %s: provision interrupted %d times", op.ID, m.Status.Node, n)
+				return Result{}, nil
+			}
+			next, err := r.Infra.ProvisionWithBootstrap(ctx, m.Status.Node, m.Image, Owner(m), m.Bootstrap)
+			if err != nil {
+				return Result{}, err
+			}
+			m.Status.Operation, m.Status.Phase = next.ID, PhaseProvisioning
+			return r.wait(), nil
+		}
+		fallthrough
+	case infra.Failed:
 		msg := op.State
 		if op.Error != nil {
 			msg = op.Error.Message
@@ -213,6 +232,23 @@ func (r *Reconciler) follow(ctx context.Context, m *Machine) (Result, error) {
 	}
 	m.Status.Phase = PhaseProvisioning
 	return r.wait(), nil
+}
+
+// interrupted counts the operations of m on its node. Before a delete, a machine runs only
+// provisions, and each one before the current one was interrupted too: a failed or a
+// successful provision ends the retries.
+func (r *Reconciler) interrupted(ctx context.Context, m *Machine) (int, error) {
+	ops, err := r.Infra.ListOperations(ctx, m.Status.Node)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, op := range ops {
+		if op.Owner == Owner(m) {
+			n++
+		}
+	}
+	return n, nil
 }
 
 // held returns the node that owner already holds, or "".
@@ -306,3 +342,9 @@ func (r *Reconciler) delete(ctx context.Context, m *Machine) (Result, error) {
 	m.Status = Status{Phase: PhaseDeleted}
 	return Result{Done: true}, nil
 }
+
+// MaxInterruptedProvisions is the number of provision operations of one machine that a
+// restart of the infrastructure API may interrupt before the machine fails. Before the
+// bootstrap step the node has no cluster state, so a new install is safe; in that step
+// kubeadm can have added an etcd member, which a new install does not remove.
+const MaxInterruptedProvisions = 3

@@ -1895,12 +1895,7 @@ sub infoout {
 
     # for nodeshell (xdsh), group msg with node name
     if ($param->{'resourcename'} =~ /(nodeshell|postscript|software_maintenance)/) {
-        my $jsonnode;
-        foreach (@{$json}) {
-            if (/^(\S+):(.*)$/) {
-                push @{ $jsonnode->{$1} }, $2 if ($2 !~ /^\s*$/);
-            }
-        }
+        my $jsonnode = xCAT::RestUtils::node_lines(@{ $json || [] });
         if (!$jsonnode && $json)
         {
             push(@{$jsonnode}, @{$json});

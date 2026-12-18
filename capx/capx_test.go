@@ -467,3 +467,120 @@ func TestRestartBetweenProvisionAndStatusWriteFollowsTheOperation(t *testing.T) 
 		t.Fatalf("status %+v", m.Status)
 	}
 }
+
+// interrupt ends every running operation as infra.Local.Start does after a restart of the
+// infrastructure API service: state Interrupted, the step it stopped in kept.
+func (f *fakeInfra) interrupt(step string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, op := range f.ops {
+		if !op.Done() {
+			op.State, op.Step = infra.Interrupted, step
+			op.Error = infra.Errorf(infra.ReasonInternal, op.Node, "the service stopped during step %q", step)
+		}
+	}
+}
+
+// A restart of the infrastructure API stops an install before the node has any cluster
+// state. The machine still has its bootstrap data, so it installs the node again.
+func TestServiceRestartDuringInstallProvisionsAgain(t *testing.T) {
+	for _, step := range []string{"nodeset", "rpower boot", "wait booted", "wait ssh"} {
+		t.Run(step, func(t *testing.T) {
+			f := newFake(node("n1", "192.0.2.11", "compute"))
+			m := machine("m1", "c1", "compute")
+			m.Bootstrap = []byte("#cloud-config\n")
+			r := rec(f)
+			run(t, r, m)
+			f.interrupt(step)
+			run(t, r, m)
+			if m.Status.Phase != PhaseProvisioning || m.Status.Operation != "op-2" || m.Status.FailureReason != "" {
+				t.Fatalf("status %+v calls %v", m.Status, f.calls)
+			}
+			if f.count("provision n1 alma9-k8s") != 2 || string(f.bootstrap["n1"]) != "#cloud-config\n" {
+				t.Fatalf("calls %v bootstrap %q", f.calls, f.bootstrap["n1"])
+			}
+			run(t, r, m)
+			if f.count("provision") != 2 {
+				t.Fatalf("a running retry was provisioned again: %v", f.calls)
+			}
+			f.finish(infra.Succeeded, nil)
+			run(t, r, m)
+			if !m.Status.Ready || m.Status.Phase != PhaseProvisioned {
+				t.Fatalf("status %+v", m.Status)
+			}
+		})
+	}
+}
+
+// The controller can lose the status write after the second provision call. The next
+// reconcile follows the newest operation and does not install a third time.
+func TestRetryAfterLostStatusWriteFollowsTheNewestOperation(t *testing.T) {
+	f := newFake(node("n1", "192.0.2.11", "compute"))
+	m := machine("m1", "c1", "compute")
+	m.Bootstrap = []byte("x")
+	r := rec(f)
+	run(t, r, m)
+	f.interrupt("wait booted")
+	run(t, r, m)
+	m.Status = Status{Node: "n1", Phase: PhaseWaiting} // the status write was lost
+	run(t, r, m)
+	if f.count("provision") != 2 || m.Status.Operation != "op-2" || m.Status.Phase != PhaseProvisioning {
+		t.Fatalf("status %+v calls %v", m.Status, f.calls)
+	}
+}
+
+// In the bootstrap step cloud-init can have run kubeadm on the node. A second install
+// cannot undo a member that kubeadm added, so the machine fails as before.
+func TestServiceRestartDuringBootstrapFailsTheMachine(t *testing.T) {
+	f := newFake(node("n1", "", "compute"))
+	m := machine("m1", "c1", "compute")
+	m.Bootstrap = []byte("x")
+	r := rec(f)
+	run(t, r, m)
+	f.interrupt("bootstrap")
+	run(t, r, m)
+	run(t, r, m)
+	if m.Status.Phase != PhaseFailed || m.Status.FailureReason != "ProvisionFailed" ||
+		!strings.Contains(m.Status.FailureMessage, `"bootstrap"`) || f.count("provision") != 1 {
+		t.Fatalf("status %+v calls %v", m.Status, f.calls)
+	}
+}
+
+// A service that keeps stopping must not hold the node in a loop of installs.
+func TestRepeatedServiceRestartsFailTheMachine(t *testing.T) {
+	f := newFake(node("n1", "", "compute"))
+	m := machine("m1", "c1", "compute")
+	m.Bootstrap = []byte("x")
+	r := rec(f)
+	run(t, r, m)
+	for i := 0; i < MaxInterruptedProvisions; i++ {
+		f.interrupt("wait booted")
+		run(t, r, m)
+	}
+	run(t, r, m)
+	if m.Status.Phase != PhaseFailed || m.Status.FailureReason != "ProvisionFailed" ||
+		!strings.Contains(m.Status.FailureMessage, fmt.Sprintf("interrupted %d times", MaxInterruptedProvisions)) ||
+		f.count("provision") != MaxInterruptedProvisions {
+		t.Fatalf("status %+v calls %v", m.Status, f.calls)
+	}
+}
+
+// An operation that another owner left interrupted on the node is not a reason to retry.
+func TestInterruptedOperationsOfAnotherOwnerAreNotCounted(t *testing.T) {
+	f := newFake(node("n1", "", "compute"))
+	for i := 0; i < MaxInterruptedProvisions; i++ {
+		f.seq++
+		id := fmt.Sprintf("op-%d", f.seq)
+		f.ops[id] = &infra.Operation{ID: id, Node: "n1", Kind: "provision", Owner: "capx/default/c0/old/uid-old",
+			State: infra.Interrupted, Step: "wait booted"}
+	}
+	m := machine("m1", "c1", "compute")
+	m.Bootstrap = []byte("x")
+	r := rec(f)
+	run(t, r, m)
+	f.interrupt("wait booted")
+	run(t, r, m)
+	if m.Status.Phase != PhaseProvisioning || f.count("provision") != 2 {
+		t.Fatalf("status %+v calls %v", m.Status, f.calls)
+	}
+}

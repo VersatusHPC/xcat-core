@@ -306,3 +306,7 @@ func (r *Reconciler) delete(ctx context.Context, m *Machine) (Result, error) {
 	m.Status = Status{Phase: PhaseDeleted}
 	return Result{Done: true}, nil
 }
+
+// MaxInterruptedProvisions is the number of provision operations of one machine that a
+// restart of the infrastructure API may interrupt before the machine fails.
+const MaxInterruptedProvisions = 3

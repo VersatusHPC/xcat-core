@@ -63,7 +63,7 @@ check:rc==0
 cmd:sh -c '/opt/xcat/share/xcat/tools/autotest/testcase/commoncmd/selinux_avc_check.sh --init /tmp/selinux_mn_labels.avcck'
 check:rc==0
 check:output=~BASELINE=[1-9]
-cmd:rpm -q xCAT-selinux
+cmd:rpm -q --whatprovides xCAT-selinux
 check:rc==0
 cmd:sh -c 'semodule -l | grep -x -E "xcat([[:space:]].*)?"'
 check:rc==0

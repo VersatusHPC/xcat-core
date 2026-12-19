@@ -3,6 +3,7 @@
 //	GET    /v1/nodes?group=G&available=true   inventory (group repeats; all must match)
 //	GET    /v1/nodes/{id}
 //	GET    /v1/nodes/{id}/status               power, xCAT status, reservation, operation
+//	GET    /v1/nodes/{id}/bootstrap            bootstrap state on the node (Succeeded, Running, Failed)
 //	PUT    /v1/nodes/{id}/reservation          {"owner"}            reserve (idempotent)
 //	DELETE /v1/nodes/{id}/reservation?owner=O                       release (idempotent)
 //	POST   /v1/nodes/{id}/provision            {"owner","image"}    202 + operation
@@ -70,6 +71,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /v1/nodes", s.wrap(s.listNodes))
 	mux.Handle("GET /v1/nodes/{id}", s.wrap(s.getNode))
 	mux.Handle("GET /v1/nodes/{id}/status", s.wrap(s.status))
+	mux.Handle("GET /v1/nodes/{id}/bootstrap", s.wrap(s.bootstrapState))
 	mux.Handle("PUT /v1/nodes/{id}/reservation", s.wrap(s.reserve))
 	mux.Handle("DELETE /v1/nodes/{id}/reservation", s.wrap(s.release))
 	mux.Handle("POST /v1/nodes/{id}/provision", s.wrap(s.provision))
@@ -300,6 +302,11 @@ func (s *Server) resume(ctx context.Context, r *http.Request, x *exchange) (int,
 	return http.StatusAccepted, op, err
 }
 
+func (s *Server) bootstrapState(ctx context.Context, r *http.Request, x *exchange) (int, any, error) {
+	st, err := s.Provider.BootstrapState(ctx, x.node)
+	return http.StatusOK, st, err
+}
+
 func (s *Server) listOps(ctx context.Context, r *http.Request, x *exchange) (int, any, error) {
 	ops, err := s.Provider.ListOperations(ctx, r.URL.Query().Get("node"))
 	if ops == nil {
@@ -473,4 +480,10 @@ func (c *Client) Resume(ctx context.Context, id, owner string) (infra.Operation,
 func (c *Client) ProvisionWithBootstrap(ctx context.Context, id, image, owner string, bootstrap []byte) (infra.Operation, error) {
 	var op infra.Operation
 	return op, c.do(ctx, "POST", "/v1/nodes/"+esc(id)+"/provision", ownerBody{Owner: owner, Image: image, Bootstrap: bootstrap}, &op)
+}
+
+// BootstrapState reads the bootstrap state of pool node id.
+func (c *Client) BootstrapState(ctx context.Context, id string) (infra.BootstrapStatus, error) {
+	var st infra.BootstrapStatus
+	return st, c.do(ctx, "GET", "/v1/nodes/"+esc(id)+"/bootstrap", nil, &st)
 }

@@ -900,6 +900,69 @@ func TestFailedBootstrapReportsTheNodeError(t *testing.T) {
 	}
 }
 
+// A restart of the service cancels the ssh session that runs cloud-init. cloud-init
+// runs in a transient systemd unit on the node, so kubeadm is not stopped half way.
+func TestBootstrapRunsCloudInitInAUnitOnTheNode(t *testing.T) {
+	ev := bootEnv(t)
+	op, _ := ev.l.ProvisionWithBootstrap(ev.ctx, "n1", "img2", "A", []byte("#cloud-config\n"))
+	if op = ev.wait(t, op.ID); op.State != Succeeded {
+		t.Fatalf("op = %+v", op)
+	}
+	var run string
+	for _, c := range ev.e.list() {
+		if strings.Contains(c, "cloud-init init") {
+			run = c
+		}
+	}
+	unit := strings.Index(run, "systemd-run --unit=capx-bootstrap --collect --wait ")
+	if unit < 0 || strings.Index(run, "cloud-init clean") < unit || strings.Index(run, "cloud-init modules --mode=final") < unit {
+		t.Fatalf("cloud-init does not run in the capx-bootstrap unit: %q", run)
+	}
+}
+
+// BootstrapState asks the node: the sentinel first, then the bootstrap unit.
+func TestBootstrapStateReadsTheNode(t *testing.T) {
+	for _, tc := range []struct{ out, want string }{
+		{"Succeeded\n", BootstrapSucceeded}, {"Running\n", BootstrapRunning}, {"Failed\n", BootstrapFailed},
+	} {
+		ev := newEnv(t, "")
+		ev.e.on("is-active capx-bootstrap", tc.out, nil)
+		st, err := ev.l.BootstrapState(ev.ctx, "n1")
+		if err != nil || st.State != tc.want || st.Node != "n1" {
+			t.Fatalf("out %q: state %+v err %v", tc.out, st, err)
+		}
+		c := ev.e.list()
+		if len(c) != 1 || !strings.Contains(c[0], "ssh") || !strings.Contains(c[0], " n1 ") ||
+			strings.Index(c[0], "test -f "+BootstrapSentinel) > strings.Index(c[0], "is-active capx-bootstrap") {
+			t.Fatalf("calls %v", c)
+		}
+	}
+}
+
+// An unreachable node or an answer it cannot read is an error, never a state: capx must
+// not install a node again because ssh failed.
+func TestBootstrapStateWithoutAnAnswerIsAnError(t *testing.T) {
+	ev := newEnv(t, "")
+	ev.e.on("is-active capx-bootstrap", "", errors.New("exit status 255: No route to host"))
+	_, err := ev.l.BootstrapState(ev.ctx, "n1")
+	reason(t, err, ReasonInternal)
+	if !strings.Contains(err.Error(), "No route to host") {
+		t.Fatalf("err %v", err)
+	}
+	ev = newEnv(t, "")
+	ev.e.on("is-active capx-bootstrap", "bash: systemctl: command not found\n", nil)
+	st, err := ev.l.BootstrapState(ev.ctx, "n1")
+	if err == nil || !strings.Contains(err.Error(), "unexpected answer") {
+		t.Fatalf("state %+v err %v", st, err)
+	}
+	ev = newEnv(t, "")
+	_, err = ev.l.BootstrapState(ev.ctx, "nx")
+	reason(t, err, ReasonNotFound)
+	if c := ev.e.list(); len(c) != 0 {
+		t.Fatalf("ssh to an unknown node: %v", c)
+	}
+}
+
 func TestBootstrapIsOnlyForPoolNodes(t *testing.T) {
 	ev := newEnv(t, "")
 	ev.l.Reserve(ev.ctx, "w1", "A", 0)

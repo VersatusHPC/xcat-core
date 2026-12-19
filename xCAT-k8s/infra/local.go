@@ -764,10 +764,13 @@ func (l *Local) bootstrap(ctx context.Context, op *Operation, data []byte) error
 	}
 	// A new instance-id makes cloud-init treat the seed as a new instance. The kubelet
 	// gets its provider ID from ds.meta_data.provider_id in the bootstrap data.
+	// cloud-init runs in a transient unit: a stop of this service ends the ssh session,
+	// and kubeadm must not stop with it. BootstrapState reads the unit afterwards.
 	run := fmt.Sprintf("printf '%%s\\n' 'instance-id: %s-%s' 'local-hostname: %s' 'provider-id: %s' > %s/meta-data"+
-		" && cloud-init clean --logs && cloud-init init --local && cloud-init init"+
-		" && cloud-init modules --mode=config && cloud-init modules --mode=final",
-		id, op.ID, id, ProviderID(id), nocloudSeed)
+		" && systemd-run --unit=%s --collect --wait --quiet /bin/sh -c"+
+		" 'cloud-init clean --logs && cloud-init init --local && cloud-init init"+
+		" && cloud-init modules --mode=config && cloud-init modules --mode=final'",
+		id, op.ID, id, ProviderID(id), nocloudSeed, bootstrapUnit)
 	if err := ssh(run); err != nil {
 		return l.bootstrapFailed(ctx, id, opts, fmt.Sprintf("cloud-init: %v", err))
 	}
@@ -799,6 +802,29 @@ func (l *Local) bootstrapFailed(ctx context.Context, id string, opts []string, w
 		msg += ": " + strings.Join(lines, " | ")
 	}
 	return Errorf(ReasonBootstrapFailed, id, "%s", msg)
+}
+
+// bootstrapUnit is the transient systemd unit on the node that runs cloud-init.
+const bootstrapUnit = "capx-bootstrap"
+
+// BootstrapState reads the bootstrap state of node id on the node: the sentinel, then the
+// bootstrap unit. An ssh failure is an error, not BootstrapFailed.
+func (l *Local) BootstrapState(ctx context.Context, id string) (BootstrapStatus, error) {
+	if _, err := l.xnode(ctx, id); err != nil {
+		return BootstrapStatus{}, err
+	}
+	q := fmt.Sprintf("if test -f %s; then echo %s; elif systemctl -q is-active %s; then echo %s; else echo %s; fi",
+		BootstrapSentinel, BootstrapSucceeded, bootstrapUnit, BootstrapRunning, BootstrapFailed)
+	out, err := l.Exec.Run(ctx, "", "ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", id, q)
+	if err != nil {
+		return BootstrapStatus{}, Errorf(ReasonInternal, id, "bootstrap state: %v", err)
+	}
+	switch st := strings.TrimSpace(string(out)); st {
+	case BootstrapSucceeded, BootstrapRunning, BootstrapFailed:
+		return BootstrapStatus{Node: id, State: st}, nil
+	default:
+		return BootstrapStatus{}, Errorf(ReasonInternal, id, "bootstrap state: unexpected answer %q", st)
+	}
 }
 
 // BootstrapSentinel is the file that Cluster API bootstrap data writes when it succeeds.

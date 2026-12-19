@@ -34,6 +34,9 @@ type Provider interface {
 	Resume(ctx context.Context, id, owner string) (Operation, error)
 	GetOperation(ctx context.Context, id string) (Operation, error)
 	ListOperations(ctx context.Context, node string) ([]Operation, error)
+	// BootstrapState reads the bootstrap of a pool node on the node itself. It answers
+	// after a restart of the service too, when the provision operation is Interrupted.
+	BootstrapState(ctx context.Context, id string) (BootstrapStatus, error)
 }
 
 // Filter selects nodes. Empty fields match every node.
@@ -90,6 +93,19 @@ const (
 	Failed      = "Failed"
 	Interrupted = "Interrupted" // the service stopped while the operation ran
 )
+
+// Bootstrap states of a pool node.
+const (
+	BootstrapSucceeded = "Succeeded" // the bootstrap sentinel file exists
+	BootstrapRunning   = "Running"   // the bootstrap unit runs on the node
+	BootstrapFailed    = "Failed"    // no sentinel and no running unit
+)
+
+// BootstrapStatus is the bootstrap state of one pool node.
+type BootstrapStatus struct {
+	Node  string `json:"node"`
+	State string `json:"state"`
+}
 
 // Operation is one asynchronous action on one node.
 type Operation struct {

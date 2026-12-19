@@ -74,6 +74,9 @@ func (f *fakeProvider) SetPower(ctx context.Context, id string, s infra.PowerSta
 func (f *fakeProvider) GetOperation(ctx context.Context, id string) (infra.Operation, error) {
 	return infra.Operation{ID: id, State: infra.Succeeded}, f.rec(ctx, "op "+id)
 }
+func (f *fakeProvider) BootstrapState(ctx context.Context, id string) (infra.BootstrapStatus, error) {
+	return infra.BootstrapStatus{Node: id, State: infra.BootstrapRunning}, f.rec(ctx, "bootstrap "+id)
+}
 func (f *fakeProvider) ListOperations(ctx context.Context, node string) ([]infra.Operation, error) {
 	return []infra.Operation{{ID: "op-1", Node: node}}, f.rec(ctx, "ops "+node)
 }
@@ -370,5 +373,20 @@ func TestProvisionCarriesBootstrapData(t *testing.T) {
 		if strings.Contains(fmt.Sprint(l), "cloud-config") {
 			t.Fatalf("bootstrap data in the audit log: %v", l)
 		}
+	}
+}
+
+// capx reads the bootstrap state of its node after a restart of the service.
+func TestBootstrapStateRoundTrips(t *testing.T) {
+	p, c, audit, _ := setup(t)
+	st, err := c.BootstrapState(context.Background(), "n1")
+	if err != nil || st != (infra.BootstrapStatus{Node: "n1", State: infra.BootstrapRunning}) {
+		t.Fatalf("state %+v err %v", st, err)
+	}
+	if len(p.calls) != 1 || p.calls[0] != "bootstrap n1 principal=capx-a key=" {
+		t.Fatalf("calls %v", p.calls)
+	}
+	if l := audit.lines(); len(l) != 0 {
+		t.Fatalf("a read was audited: %v", l)
 	}
 }

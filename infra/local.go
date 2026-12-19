@@ -801,6 +801,11 @@ func (l *Local) bootstrapFailed(ctx context.Context, id string, opts []string, w
 	return Errorf(ReasonBootstrapFailed, id, "%s", msg)
 }
 
+// BootstrapState reads the bootstrap state of pool node id on the node.
+func (l *Local) BootstrapState(ctx context.Context, id string) (BootstrapStatus, error) {
+	return BootstrapStatus{}, Errorf(ReasonInternal, id, "not implemented")
+}
+
 // BootstrapSentinel is the file that Cluster API bootstrap data writes when it succeeds.
 const BootstrapSentinel = "/run/cluster-api/bootstrap-success.complete"
 

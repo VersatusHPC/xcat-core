@@ -25,6 +25,7 @@ type fakeInfra struct {
 	res       map[string]reserve.Reservation
 	ops       map[string]*infra.Operation
 	bootstrap map[string][]byte
+	bootState map[string]string // node -> the state BootstrapState answers
 	calls     []string
 	seq       int
 	beforeRes func(id, owner string) // runs before Reserve takes the lock
@@ -32,7 +33,8 @@ type fakeInfra struct {
 
 func newFake(nodes ...infra.Node) *fakeInfra {
 	return &fakeInfra{now: time.Date(2026, 12, 8, 6, 0, 0, 0, time.UTC), nodes: nodes,
-		res: map[string]reserve.Reservation{}, ops: map[string]*infra.Operation{}, bootstrap: map[string][]byte{}}
+		res: map[string]reserve.Reservation{}, ops: map[string]*infra.Operation{}, bootstrap: map[string][]byte{},
+		bootState: map[string]string{}}
 }
 
 func node(id, ip string, groups ...string) infra.Node {
@@ -172,6 +174,17 @@ func (f *fakeInfra) ListOperations(_ context.Context, node string) ([]infra.Oper
 		}
 	}
 	return out, nil
+}
+
+func (f *fakeInfra) BootstrapState(_ context.Context, id string) (infra.BootstrapStatus, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.call("bootstrap-state " + id)
+	st, ok := f.bootState[id]
+	if !ok {
+		return infra.BootstrapStatus{}, infra.Errorf(infra.ReasonInternal, id, "ssh: No route to host")
+	}
+	return infra.BootstrapStatus{Node: id, State: st}, nil
 }
 
 // finish ends every running operation with state.
@@ -529,19 +542,91 @@ func TestRetryAfterLostStatusWriteFollowsTheNewestOperation(t *testing.T) {
 	}
 }
 
-// In the bootstrap step cloud-init can have run kubeadm on the node. A second install
-// cannot undo a member that kubeadm added, so the machine fails as before.
-func TestServiceRestartDuringBootstrapFailsTheMachine(t *testing.T) {
-	f := newFake(node("n1", "", "compute"))
+// bootInterrupted returns a machine whose provision the service left Interrupted in
+// the bootstrap step, with the node answering state.
+func bootInterrupted(t *testing.T, state string, controlPlane bool) (*fakeInfra, *Reconciler, *Machine) {
+	t.Helper()
+	f := newFake(node("n1", "192.0.2.11", "compute"))
 	m := machine("m1", "c1", "compute")
-	m.Bootstrap = []byte("x")
+	m.Bootstrap, m.ControlPlane = []byte("x"), controlPlane
 	r := rec(f)
 	run(t, r, m)
 	f.interrupt("bootstrap")
+	if state != "" {
+		f.bootState["n1"] = state
+	}
+	return f, r, m
+}
+
+// cloud-init runs on in its unit after the service stopped. When it wrote the sentinel,
+// the machine is ready without a second install, control plane or not.
+func TestServiceRestartDuringBootstrapAdoptsACompletedBootstrap(t *testing.T) {
+	for _, cp := range []bool{false, true} {
+		f, r, m := bootInterrupted(t, infra.BootstrapSucceeded, cp)
+		run(t, r, m)
+		if !m.Status.Ready || m.Status.Phase != PhaseProvisioned || m.Status.ProviderID != "xcat:///n1" ||
+			len(m.Status.Addresses) != 1 || m.Status.Addresses[0] != "192.0.2.11" || f.count("provision") != 1 {
+			t.Fatalf("control plane %v: status %+v calls %v", cp, m.Status, f.calls)
+		}
+	}
+}
+
+// While the unit runs, the machine waits: no install, no failure.
+func TestServiceRestartDuringBootstrapWaitsForTheRunningUnit(t *testing.T) {
+	f, r, m := bootInterrupted(t, infra.BootstrapRunning, true)
+	run(t, r, m)
+	run(t, r, m)
+	if m.Status.Phase != PhaseProvisioning || m.Status.Ready || m.Status.Operation != "op-1" || f.count("provision") != 1 {
+		t.Fatalf("status %+v calls %v", m.Status, f.calls)
+	}
+	f.bootState["n1"] = infra.BootstrapSucceeded
+	run(t, r, m)
+	if !m.Status.Ready || f.count("provision") != 1 {
+		t.Fatalf("status %+v calls %v", m.Status, f.calls)
+	}
+}
+
+// A worker that never joined has no state in the cluster: kubeadm join adds no etcd member.
+// The machine installs the node again with the same bootstrap data.
+func TestServiceRestartDuringAFailedWorkerBootstrapProvisionsAgain(t *testing.T) {
+	f, r, m := bootInterrupted(t, infra.BootstrapFailed, false)
+	run(t, r, m)
+	if m.Status.Phase != PhaseProvisioning || m.Status.Operation != "op-2" || f.count("provision") != 2 ||
+		string(f.bootstrap["n1"]) != "x" {
+		t.Fatalf("status %+v calls %v", m.Status, f.calls)
+	}
+}
+
+// kubeadm on a control plane can have added an etcd member, which a new install does not
+// remove. The machine fails and names the reason.
+func TestServiceRestartDuringAFailedControlPlaneBootstrapFailsTheMachine(t *testing.T) {
+	f, r, m := bootInterrupted(t, infra.BootstrapFailed, true)
 	run(t, r, m)
 	run(t, r, m)
 	if m.Status.Phase != PhaseFailed || m.Status.FailureReason != "ProvisionFailed" ||
-		!strings.Contains(m.Status.FailureMessage, `"bootstrap"`) || f.count("provision") != 1 {
+		!strings.Contains(m.Status.FailureMessage, "etcd member") || f.count("provision") != 1 {
+		t.Fatalf("status %+v calls %v", m.Status, f.calls)
+	}
+}
+
+// No answer from the node is not a state. The reconcile returns the error and changes
+// nothing, so the controller tries again.
+func TestServiceRestartDuringBootstrapWithAnUnreachableNodeRetries(t *testing.T) {
+	f, r, m := bootInterrupted(t, "", false)
+	_, err := r.Reconcile(context.Background(), m)
+	if err == nil || m.Status.Phase != PhaseProvisioning || m.Status.Operation != "op-1" || f.count("provision") != 1 {
+		t.Fatalf("err %v status %+v calls %v", err, m.Status, f.calls)
+	}
+}
+
+// The status write after the adoption can be lost. The next reconcile finds the
+// interrupted operation again and adopts it again, without an install.
+func TestAdoptionAfterALostStatusWriteDoesNotInstallAgain(t *testing.T) {
+	f, r, m := bootInterrupted(t, infra.BootstrapSucceeded, true)
+	run(t, r, m)
+	m.Status = Status{Node: "n1", Phase: PhaseProvisioning}
+	run(t, r, m)
+	if !m.Status.Ready || f.count("provision") != 1 {
 		t.Fatalf("status %+v calls %v", m.Status, f.calls)
 	}
 }

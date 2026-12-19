@@ -25,6 +25,7 @@ type Infra interface {
 	SetPower(ctx context.Context, id string, s infra.PowerState, owner string) (infra.Operation, error)
 	GetOperation(ctx context.Context, id string) (infra.Operation, error)
 	ListOperations(ctx context.Context, node string) ([]infra.Operation, error)
+	BootstrapState(ctx context.Context, id string) (infra.BootstrapStatus, error)
 }
 
 // Cleanup policies for a deleted machine.
@@ -41,6 +42,7 @@ type Machine struct {
 	Image                string   // xCAT osimage
 	Cleanup              string   // CleanupPowerOff or CleanupRelease
 	Bootstrap            []byte   // nil until the bootstrap provider wrote it
+	ControlPlane         bool     // the Machine has the cluster.x-k8s.io/control-plane label
 	Deleting             bool
 	Status               Status
 }

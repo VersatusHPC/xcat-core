@@ -474,3 +474,8 @@ func (c *Client) ProvisionWithBootstrap(ctx context.Context, id, image, owner st
 	var op infra.Operation
 	return op, c.do(ctx, "POST", "/v1/nodes/"+esc(id)+"/provision", ownerBody{Owner: owner, Image: image, Bootstrap: bootstrap}, &op)
 }
+
+// BootstrapState reads the bootstrap state of pool node id.
+func (c *Client) BootstrapState(ctx context.Context, id string) (infra.BootstrapStatus, error) {
+	return infra.BootstrapStatus{}, infra.Errorf(infra.ReasonInternal, id, "not implemented")
+}

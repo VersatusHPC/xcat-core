@@ -67,6 +67,9 @@ type fakeInfra struct {
 	res   map[string]string // node -> owner
 	ops   []infra.Operation
 	boot  map[string][]byte // node -> bootstrap data
+	// bootFails leaves each provision Interrupted in the bootstrap step, and the node
+	// reports the bootstrap Failed.
+	bootFails bool
 }
 
 func newFake() *fakeInfra {
@@ -124,7 +127,19 @@ func (f *fakeInfra) ProvisionWithBootstrap(_ context.Context, id, image, owner s
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.boot[id] = b
-	return f.addOp(id, "provision", owner), nil
+	op := f.addOp(id, "provision", owner)
+	if f.bootFails {
+		f.ops[len(f.ops)-1].State, f.ops[len(f.ops)-1].Step = infra.Interrupted, "bootstrap"
+		op = f.ops[len(f.ops)-1]
+	}
+	return op, nil
+}
+
+func (f *fakeInfra) BootstrapState(_ context.Context, id string) (infra.BootstrapStatus, error) {
+	if f.bootFails {
+		return infra.BootstrapStatus{Node: id, State: infra.BootstrapFailed}, nil
+	}
+	return infra.BootstrapStatus{Node: id, State: infra.BootstrapSucceeded}, nil
 }
 
 func (f *fakeInfra) SetPower(_ context.Context, id string, s infra.PowerState, owner string) (infra.Operation, error) {
@@ -421,5 +436,43 @@ func TestDeletedMachineWithOldFinalizerReleasesItsNode(t *testing.T) {
 	}
 	if len(w.f.res) != 0 {
 		t.Fatalf("reservations %v", w.f.res)
+	}
+}
+
+func (f *fakeInfra) provisions() int {
+	n := 0
+	for _, k := range f.kinds() {
+		if strings.HasPrefix(k, "provision ") {
+			n++
+		}
+	}
+	return n
+}
+
+// The control-plane label of the Machine decides what capx does with a bootstrap that a
+// restart of the infrastructure API stopped: a worker installs again, a control plane
+// fails, because kubeadm can have added an etcd member.
+func TestInterruptedBootstrapOfAControlPlaneFailsTheMachine(t *testing.T) {
+	for _, cp := range []bool{false, true} {
+		w := newWorld(t, "#cloud-config\n", true)
+		w.f.bootFails = true
+		if cp {
+			m := &unstructured.Unstructured{}
+			m.SetAPIVersion("cluster.x-k8s.io/v1beta2")
+			m.SetKind("Machine")
+			must(t, k8s.Get(w.ctx, types.NamespacedName{Namespace: w.ns, Name: "m1"}, m))
+			l := m.GetLabels()
+			l["cluster.x-k8s.io/control-plane"] = ""
+			m.SetLabels(l)
+			must(t, k8s.Update(w.ctx, m))
+		}
+		w.run(4)
+		xm := w.get()
+		switch {
+		case cp && (xm.Status.Phase != capx.PhaseFailed || !strings.Contains(xm.Status.FailureMessage, "etcd member") || w.f.provisions() != 1):
+			t.Fatalf("control plane: status %+v provisions %d", xm.Status, w.f.provisions())
+		case !cp && (w.f.provisions() < 2 || strings.Contains(xm.Status.FailureMessage, "etcd member")):
+			t.Fatalf("worker: status %+v provisions %d", xm.Status, w.f.provisions())
+		}
 	}
 }

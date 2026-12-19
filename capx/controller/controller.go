@@ -137,6 +137,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	if m != nil {
 		cm.Cluster, _, _ = unstructured.NestedString(m.Object, "spec", "clusterName")
+		_, cm.ControlPlane = m.GetLabels()["cluster.x-k8s.io/control-plane"]
 		if !deleting {
 			if cm.Bootstrap, err = r.bootstrap(ctx, m); err != nil {
 				return ctrl.Result{}, err

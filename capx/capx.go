@@ -191,21 +191,31 @@ func (r *Reconciler) follow(ctx context.Context, m *Machine) (Result, error) {
 	}
 	switch op.State {
 	case infra.Succeeded:
-		ns, err := r.Infra.ListNodes(ctx, infra.Filter{})
-		if err != nil {
-			return Result{}, err
-		}
-		m.Status.Addresses = nil
-		for _, n := range ns {
-			if n.ID == m.Status.Node && n.IP != "" {
-				m.Status.Addresses = []string{n.IP}
-			}
-		}
-		m.Status.ProviderID = ProviderID(m.Status.Node)
-		m.Status.Operation, m.Status.Phase, m.Status.Ready = "", PhaseProvisioned, true
-		return r.renewal(), nil
+		return r.ready(ctx, m)
 	case infra.Interrupted:
-		if op.Step != "bootstrap" && m.Bootstrap != nil {
+		retry := op.Step != "bootstrap"
+		if !retry {
+			// cloud-init runs on in its unit on the node after the service stopped.
+			st, err := r.Infra.BootstrapState(ctx, m.Status.Node)
+			if err != nil {
+				return Result{}, err
+			}
+			switch st.State {
+			case infra.BootstrapSucceeded:
+				return r.ready(ctx, m)
+			case infra.BootstrapRunning:
+				m.Status.Phase = PhaseProvisioning
+				return r.wait(), nil
+			}
+			if m.ControlPlane {
+				m.Status.Operation = ""
+				fail(m, "ProvisionFailed", "operation %s on %s: bootstrap interrupted and not completed;"+
+					" kubeadm can have added an etcd member, which a new install does not remove", op.ID, m.Status.Node)
+				return Result{}, nil
+			}
+			retry = true // a worker that did not join has no cluster state
+		}
+		if retry && m.Bootstrap != nil {
 			n, err := r.interrupted(ctx, m)
 			if err != nil {
 				return Result{}, err
@@ -234,6 +244,23 @@ func (r *Reconciler) follow(ctx context.Context, m *Machine) (Result, error) {
 	}
 	m.Status.Phase = PhaseProvisioning
 	return r.wait(), nil
+}
+
+// ready records the node of m as provisioned.
+func (r *Reconciler) ready(ctx context.Context, m *Machine) (Result, error) {
+	ns, err := r.Infra.ListNodes(ctx, infra.Filter{})
+	if err != nil {
+		return Result{}, err
+	}
+	m.Status.Addresses = nil
+	for _, n := range ns {
+		if n.ID == m.Status.Node && n.IP != "" {
+			m.Status.Addresses = []string{n.IP}
+		}
+	}
+	m.Status.ProviderID = ProviderID(m.Status.Node)
+	m.Status.Operation, m.Status.Phase, m.Status.Ready = "", PhaseProvisioned, true
+	return r.renewal(), nil
 }
 
 // interrupted counts the operations of m on its node. Before a delete, a machine runs only
@@ -347,6 +374,7 @@ func (r *Reconciler) delete(ctx context.Context, m *Machine) (Result, error) {
 
 // MaxInterruptedProvisions is the number of provision operations of one machine that a
 // restart of the infrastructure API may interrupt before the machine fails. Before the
-// bootstrap step the node has no cluster state, so a new install is safe; in that step
-// kubeadm can have added an etcd member, which a new install does not remove.
+// bootstrap step the node has no cluster state, so a new install is safe. In that step
+// a control plane can have an etcd member that a new install does not remove, so only a
+// worker whose bootstrap did not complete installs again.
 const MaxInterruptedProvisions = 3

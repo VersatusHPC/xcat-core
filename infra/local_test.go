@@ -951,8 +951,10 @@ func TestBootstrapStateWithoutAnAnswerIsAnError(t *testing.T) {
 	}
 	ev = newEnv(t, "")
 	ev.e.on("is-active capx-bootstrap", "bash: systemctl: command not found\n", nil)
-	_, err = ev.l.BootstrapState(ev.ctx, "n1")
-	reason(t, err, ReasonInternal)
+	st, err := ev.l.BootstrapState(ev.ctx, "n1")
+	if err == nil || !strings.Contains(err.Error(), "unexpected answer") {
+		t.Fatalf("state %+v err %v", st, err)
+	}
 	ev = newEnv(t, "")
 	_, err = ev.l.BootstrapState(ev.ctx, "nx")
 	reason(t, err, ReasonNotFound)

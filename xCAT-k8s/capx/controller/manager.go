@@ -1,8 +1,6 @@
 package controller
 
 import (
-	"time"
-
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -42,8 +40,9 @@ func Options(s *runtime.Scheme, leader bool) ctrl.Options {
 }
 
 // Setup adds the XCATMachine and XCATCluster controllers to mgr.
-func Setup(mgr ctrl.Manager, infra capx.Infra, ttl, poll time.Duration) error {
-	r := &Reconciler{Client: mgr.GetClient(), Capx: &capx.Reconciler{Infra: infra, TTL: ttl, Poll: poll}}
+// c carries the Infra client and the timing of the machine reconciler.
+func Setup(mgr ctrl.Manager, c *capx.Reconciler) error {
+	r := &Reconciler{Client: mgr.GetClient(), Capx: c}
 	if err := r.SetupWithManager(mgr); err != nil {
 		return err
 	}

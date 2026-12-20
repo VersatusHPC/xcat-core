@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
+	"github.com/VersatusHPC/xcat-k8s/capx"
 	v1 "github.com/VersatusHPC/xcat-k8s/capx/api/v1alpha1"
 	"github.com/VersatusHPC/xcat-k8s/infra"
 )
@@ -111,7 +112,7 @@ func TestManagerRunsAsItsServiceAccount(t *testing.T) {
 	opts.Controller.SkipNameValidation = &skip
 	mgr, err := ctrl.NewManager(asServiceAccount(t, ctx), opts)
 	must(t, err)
-	must(t, Setup(mgr, w.f, time.Minute, time.Second))
+	must(t, Setup(mgr, &capx.Reconciler{Infra: w.f, TTL: time.Minute, Poll: time.Second}))
 	done := make(chan error, 1)
 	go func() { done <- mgr.Start(ctx) }()
 

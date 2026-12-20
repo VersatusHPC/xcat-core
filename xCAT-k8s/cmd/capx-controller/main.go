@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	"github.com/VersatusHPC/xcat-k8s/api"
+	"github.com/VersatusHPC/xcat-k8s/capx"
 	"github.com/VersatusHPC/xcat-k8s/capx/controller"
 )
 
@@ -27,16 +28,18 @@ func main() {
 	serverName := flag.String("tls-server-name", "", "name in the API certificate, when -api names an IP address")
 	ttl := flag.Duration("reservation-ttl", 15*time.Minute, "reservation limit; the controller renews at a third of it")
 	poll := flag.Duration("poll", 15*time.Second, "requeue interval while an operation runs")
+	unreachable := flag.Duration("bootstrap-unreachable-limit", capx.DefaultUnreachableLimit,
+		"after an interrupted bootstrap, fail a machine whose node gives no bootstrap state for this long")
 	leader := flag.Bool("leader-elect", false, "use a Lease so that one of several replicas reconciles")
 	flag.Parse()
 	ctrl.SetLogger(zap.New())
-	if err := run(*url, *tokenFile, *caFile, *serverName, *ttl, *poll, *leader); err != nil {
+	if err := run(*url, *tokenFile, *caFile, *serverName, *ttl, *poll, *unreachable, *leader); err != nil {
 		fmt.Fprintln(os.Stderr, "capx-controller:", err)
 		os.Exit(1)
 	}
 }
 
-func run(url, tokenFile, caFile, serverName string, ttl, poll time.Duration, leader bool) error {
+func run(url, tokenFile, caFile, serverName string, ttl, poll, unreachable time.Duration, leader bool) error {
 	if url == "" || tokenFile == "" || caFile == "" {
 		return fmt.Errorf("-api, -token-file and -ca-file are required")
 	}
@@ -64,7 +67,7 @@ func run(url, tokenFile, caFile, serverName string, ttl, poll time.Duration, lea
 	if err != nil {
 		return err
 	}
-	if err := controller.Setup(mgr, c, ttl, poll); err != nil {
+	if err := controller.Setup(mgr, &capx.Reconciler{Infra: c, TTL: ttl, Poll: poll, UnreachableLimit: unreachable}); err != nil {
 		return err
 	}
 	return mgr.Start(ctrl.SetupSignalHandler())

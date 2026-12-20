@@ -204,7 +204,7 @@ func machine(name, cluster string, groups ...string) *Machine {
 }
 
 func rec(f *fakeInfra) *Reconciler {
-	return &Reconciler{Infra: f, TTL: 10 * time.Minute, Poll: 10 * time.Second}
+	return &Reconciler{Infra: f, TTL: 10 * time.Minute, Poll: 10 * time.Second, Now: func() time.Time { return f.now }}
 }
 
 func run(t *testing.T, r *Reconciler, m *Machine) Result {
@@ -488,7 +488,7 @@ func (f *fakeInfra) interrupt(step string) {
 	defer f.mu.Unlock()
 	for _, op := range f.ops {
 		if !op.Done() {
-			op.State, op.Step = infra.Interrupted, step
+			op.State, op.Step, op.Updated = infra.Interrupted, step, f.now
 			op.Error = infra.Errorf(infra.ReasonInternal, op.Node, "the service stopped during step %q", step)
 		}
 	}
@@ -616,6 +616,38 @@ func TestServiceRestartDuringBootstrapWithAnUnreachableNodeRetries(t *testing.T)
 	_, err := r.Reconcile(context.Background(), m)
 	if err == nil || m.Status.Phase != PhaseProvisioning || m.Status.Operation != "op-1" || f.count("provision") != 1 {
 		t.Fatalf("err %v status %+v calls %v", err, m.Status, f.calls)
+	}
+}
+
+// A node that does not answer after the interruption must not hold the machine in a loop
+// of retries. Up to the limit the reconcile returns the error; at the limit the machine
+// fails, worker or control plane, and no second install starts.
+func TestServiceRestartDuringBootstrapWithANodeThatNeverAnswersFailsTheMachine(t *testing.T) {
+	for _, cp := range []bool{false, true} {
+		f, r, m := bootInterrupted(t, "", cp)
+		r.UnreachableLimit = 3 * time.Minute
+		at := f.now.Add(3*time.Minute - time.Second)
+		r.Now = func() time.Time { return at }
+		if _, err := r.Reconcile(context.Background(), m); err == nil || m.Status.Phase != PhaseProvisioning {
+			t.Fatalf("control plane %v, before the limit: err %v status %+v", cp, err, m.Status)
+		}
+		at = f.now.Add(3 * time.Minute)
+		run(t, r, m)
+		if m.Status.Phase != PhaseFailed || m.Status.FailureReason != "BootstrapUnreachable" ||
+			!strings.Contains(m.Status.FailureMessage, "n1") || !strings.Contains(m.Status.FailureMessage, "3m0s") ||
+			m.Status.Operation != "" || f.count("provision") != 1 {
+			t.Fatalf("control plane %v, at the limit: status %+v calls %v", cp, m.Status, f.calls)
+		}
+	}
+}
+
+// A zero limit takes the default, so a controller built without the flag still stops.
+func TestUnreachableLimitDefaultsWhenZero(t *testing.T) {
+	f, r, m := bootInterrupted(t, "", false)
+	r.Now = func() time.Time { return f.now.Add(DefaultUnreachableLimit) }
+	run(t, r, m)
+	if m.Status.Phase != PhaseFailed || m.Status.FailureReason != "BootstrapUnreachable" || DefaultUnreachableLimit <= 0 {
+		t.Fatalf("status %+v limit %v", m.Status, DefaultUnreachableLimit)
 	}
 }
 

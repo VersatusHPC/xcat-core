@@ -100,6 +100,20 @@ func Owner(m *Machine) string {
 // ProviderID is the Cluster API providerID of an xCAT node.
 func ProviderID(node string) string { return infra.ProviderID(node) }
 
+func (r *Reconciler) now() time.Time {
+	if r.Now == nil {
+		return time.Now()
+	}
+	return r.Now()
+}
+
+func (r *Reconciler) unreachableLimit() time.Duration {
+	if r.UnreachableLimit <= 0 {
+		return DefaultUnreachableLimit
+	}
+	return r.UnreachableLimit
+}
+
 func (r *Reconciler) wait() Result { return Result{RequeueAfter: r.Poll} }
 
 // renewal is the requeue of a machine that only has to keep its reservation.
@@ -205,6 +219,13 @@ func (r *Reconciler) follow(ctx context.Context, m *Machine) (Result, error) {
 			// cloud-init runs on in its unit on the node after the service stopped.
 			st, err := r.Infra.BootstrapState(ctx, m.Status.Node)
 			if err != nil {
+				// op.Updated is the time the service marked the operation Interrupted.
+				if limit := r.unreachableLimit(); r.now().Sub(op.Updated) >= limit {
+					m.Status.Operation = ""
+					fail(m, "BootstrapUnreachable", "operation %s on %s: no bootstrap state for %v after the"+
+						" interruption: %v", op.ID, m.Status.Node, limit, err)
+					return Result{}, nil
+				}
 				return Result{}, err
 			}
 			switch st.State {

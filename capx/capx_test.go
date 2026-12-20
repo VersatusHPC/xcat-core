@@ -204,7 +204,7 @@ func machine(name, cluster string, groups ...string) *Machine {
 }
 
 func rec(f *fakeInfra) *Reconciler {
-	return &Reconciler{Infra: f, TTL: 10 * time.Minute, Poll: 10 * time.Second}
+	return &Reconciler{Infra: f, TTL: 10 * time.Minute, Poll: 10 * time.Second, Now: func() time.Time { return f.now }}
 }
 
 func run(t *testing.T, r *Reconciler, m *Machine) Result {
@@ -625,16 +625,16 @@ func TestServiceRestartDuringBootstrapWithAnUnreachableNodeRetries(t *testing.T)
 func TestServiceRestartDuringBootstrapWithANodeThatNeverAnswersFailsTheMachine(t *testing.T) {
 	for _, cp := range []bool{false, true} {
 		f, r, m := bootInterrupted(t, "", cp)
-		r.UnreachableLimit = 10 * time.Minute
-		at := f.now.Add(10*time.Minute - time.Second)
+		r.UnreachableLimit = 3 * time.Minute
+		at := f.now.Add(3*time.Minute - time.Second)
 		r.Now = func() time.Time { return at }
 		if _, err := r.Reconcile(context.Background(), m); err == nil || m.Status.Phase != PhaseProvisioning {
 			t.Fatalf("control plane %v, before the limit: err %v status %+v", cp, err, m.Status)
 		}
-		at = f.now.Add(10 * time.Minute)
+		at = f.now.Add(3 * time.Minute)
 		run(t, r, m)
 		if m.Status.Phase != PhaseFailed || m.Status.FailureReason != "BootstrapUnreachable" ||
-			!strings.Contains(m.Status.FailureMessage, "n1") || !strings.Contains(m.Status.FailureMessage, "10m0s") ||
+			!strings.Contains(m.Status.FailureMessage, "n1") || !strings.Contains(m.Status.FailureMessage, "3m0s") ||
 			m.Status.Operation != "" || f.count("provision") != 1 {
 			t.Fatalf("control plane %v, at the limit: status %+v calls %v", cp, m.Status, f.calls)
 		}

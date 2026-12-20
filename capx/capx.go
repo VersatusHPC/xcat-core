@@ -82,7 +82,14 @@ type Reconciler struct {
 	Infra Infra
 	TTL   time.Duration // reservation limit; each reconcile renews it
 	Poll  time.Duration // requeue interval while waiting
+	// UnreachableLimit bounds the wait for a node that gives no bootstrap state after a
+	// provision was interrupted in the bootstrap step. Zero means DefaultUnreachableLimit.
+	UnreachableLimit time.Duration
+	Now              func() time.Time // nil means time.Now
 }
+
+// DefaultUnreachableLimit is the UnreachableLimit of a Reconciler that sets none.
+const DefaultUnreachableLimit = 10 * time.Minute
 
 // Owner is the reservation owner of m. It names the machine, not the cluster, so two
 // machines of one cluster cannot share a node either.

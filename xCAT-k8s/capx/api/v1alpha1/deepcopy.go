@@ -1,6 +1,9 @@
 package v1alpha1
 
-import "k8s.io/apimachinery/pkg/runtime"
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+)
 
 // DeepCopyInto copies s into out.
 func (s *XCATMachineSpec) DeepCopyInto(out *XCATMachineSpec) {
@@ -16,6 +19,20 @@ func (s *XCATMachineStatus) DeepCopyInto(out *XCATMachineStatus) {
 		out.Initialization.Provisioned = &p
 	}
 	out.Addresses = append([]MachineAddress(nil), s.Addresses...)
+	if s.Conditions != nil {
+		out.Conditions = make([]metav1.Condition, len(s.Conditions))
+		for i := range s.Conditions {
+			s.Conditions[i].DeepCopyInto(&out.Conditions[i])
+		}
+	}
+	if s.Deprecated != nil {
+		d := Deprecated{}
+		if s.Deprecated.V1Beta1 != nil {
+			v := *s.Deprecated.V1Beta1
+			d.V1Beta1 = &v
+		}
+		out.Deprecated = &d
+	}
 }
 
 // DeepCopy returns a copy of m.

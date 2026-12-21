@@ -10,6 +10,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -188,6 +189,43 @@ func (r *Reconciler) write(ctx context.Context, xm *v1.XCATMachine, s capx.Statu
 	for _, a := range s.Addresses {
 		st.Addresses = append(st.Addresses, v1.MachineAddress{Type: "InternalIP", Address: a})
 	}
+	if s.FailureReason != "" {
+		st.Deprecated = &v1.Deprecated{V1Beta1: &v1.V1Beta1Status{FailureReason: s.FailureReason, FailureMessage: s.FailureMessage}}
+	}
+	st.Conditions = append([]metav1.Condition(nil), xm.Status.Conditions...)
+	setCondition(&st.Conditions, readyCondition(s, xm.Generation), r.now())
 	xm.Status = st
 	return r.Client.Status().Patch(ctx, xm, client.MergeFrom(base))
+}
+
+// readyCondition is the Ready condition of the contract: True once the node is
+// provisioned, else False with the failure reason or the phase as the reason.
+func readyCondition(s capx.Status, gen int64) metav1.Condition {
+	c := metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Reason: s.Phase, ObservedGeneration: gen}
+	switch {
+	case s.Ready:
+		c.Status, c.Reason = metav1.ConditionTrue, capx.PhaseProvisioned
+	case s.FailureReason != "":
+		c.Reason, c.Message = s.FailureReason, s.FailureMessage
+	case s.Phase == "":
+		c.Reason = capx.PhasePending
+	}
+	return c
+}
+
+// setCondition stores c in cs. The transition time moves only when the status changes,
+// because a MachineHealthCheck counts its timeout from it.
+func setCondition(cs *[]metav1.Condition, c metav1.Condition, now time.Time) {
+	c.LastTransitionTime = metav1.NewTime(now.UTC().Truncate(time.Second))
+	for i := range *cs {
+		if (*cs)[i].Type != c.Type {
+			continue
+		}
+		if (*cs)[i].Status == c.Status {
+			c.LastTransitionTime = (*cs)[i].LastTransitionTime
+		}
+		(*cs)[i] = c
+		return
+	}
+	*cs = append(*cs, c)
 }

@@ -57,14 +57,30 @@ type Initialization struct {
 
 // XCATMachineStatus is the observed state.
 type XCATMachineStatus struct {
-	Initialization Initialization   `json:"initialization,omitempty"`
-	Ready          bool             `json:"ready,omitempty"` // Cluster API v1beta1 contract
-	Addresses      []MachineAddress `json:"addresses,omitempty"`
-	Node           string           `json:"node,omitempty"`
-	Operation      string           `json:"operation,omitempty"`
-	Phase          string           `json:"phase,omitempty"`
-	FailureReason  string           `json:"failureReason,omitempty"`
-	FailureMessage string           `json:"failureMessage,omitempty"`
+	Initialization Initialization `json:"initialization,omitempty"`
+	// Conditions holds the Ready condition. Cluster API copies it into the Machine
+	// InfrastructureReady condition.
+	Conditions     []metav1.Condition `json:"conditions,omitempty"`
+	Deprecated     *Deprecated        `json:"deprecated,omitempty"`
+	Ready          bool               `json:"ready,omitempty"` // Cluster API v1beta1 contract
+	Addresses      []MachineAddress   `json:"addresses,omitempty"`
+	Node           string             `json:"node,omitempty"`
+	Operation      string             `json:"operation,omitempty"`
+	Phase          string             `json:"phase,omitempty"`
+	FailureReason  string             `json:"failureReason,omitempty"`
+	FailureMessage string             `json:"failureMessage,omitempty"`
+}
+
+// Deprecated holds the fields of older contracts. Cluster API v1.15 reads the terminal
+// failure of a v1beta2 infrastructure machine from status.deprecated.v1beta1.
+type Deprecated struct {
+	V1Beta1 *V1Beta1Status `json:"v1beta1,omitempty"`
+}
+
+// V1Beta1Status is the terminal failure in the v1beta1 form.
+type V1Beta1Status struct {
+	FailureReason  string `json:"failureReason,omitempty"`
+	FailureMessage string `json:"failureMessage,omitempty"`
 }
 
 // XCATMachine is one physical machine that xCAT installs for Cluster API.

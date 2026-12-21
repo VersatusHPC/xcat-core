@@ -78,6 +78,28 @@ clusterctl describe cluster c1 -n capx-lab
 - Replace: a MachineHealthCheck on `c1-md` deletes an unhealthy machine. capx powers the
   node off and releases it, and the new machine takes the next free node.
 - Delete: `kubectl -n capx-lab delete cluster c1` powers off and releases every node.
+- Failed install: a failed XCATMachine sets its `Ready` condition `False` with the reason
+  (`ProvisionFailed`, `BootstrapUnreachable`, `ReservationLost`). Cluster API copies it into
+  the Machine `InfrastructureReady` condition; the Machine phase stays `Provisioning`. To let
+  KCP or a MachineSet replace the machine, check the reason, not the time: `Ready False`
+  starts at `Waiting`, so a timeout on it counts the install too. A capx install takes 9
+  to 11 min, longer than the default `nodeStartupTimeoutSeconds` (600), which replaces a
+  machine that has no node yet. Set it above the install time.
+
+  ```yaml
+  apiVersion: cluster.x-k8s.io/v1beta2
+  kind: MachineHealthCheck
+  metadata: {name: c1-cp, namespace: capx-lab}
+  spec:
+    clusterName: c1
+    selector:
+      matchLabels: {cluster.x-k8s.io/control-plane: ""}
+    checks:
+      nodeStartupTimeoutSeconds: 1800  # the default 600 is shorter than an install
+      unhealthyExpressions:
+      - expression: machine.has_condition("InfrastructureReady", "False", "ProvisionFailed")
+        message: capx could not install the node   # required
+  ```
 
 ## 5. A rolling Kubernetes upgrade
 

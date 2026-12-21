@@ -28,6 +28,9 @@ type Config struct {
 	WorkerGroup       string
 	PodsSubnet        string
 	ServiceSubnet     string
+	// SearchDomains go to Kubespray's searchdomains. Kubespray rewrites the node's
+	// resolver search list and drops every domain it is not given, xCAT's included.
+	SearchDomains []string
 }
 
 // A Kubernetes node name is a DNS-1123 subdomain; Kubespray also sets it as the hostname.
@@ -168,7 +171,12 @@ func render(cfg Config, hosts []host, cp, workers []string) []byte {
 	section("etcd", cp)
 	section("kube_node", workers)
 	section("k8s_cluster:children", []string{"kube_control_plane", "kube_node"})
-	section("k8s_cluster:vars", []string{"kube_pods_subnet=" + cfg.PodsSubnet, "kube_service_addresses=" + cfg.ServiceSubnet})
+	vars := []string{"kube_pods_subnet=" + cfg.PodsSubnet, "kube_service_addresses=" + cfg.ServiceSubnet}
+	if len(cfg.SearchDomains) > 0 {
+		// Ansible reads a [group:vars] value as a Python literal, so this is a list.
+		vars = append(vars, `searchdomains=["`+strings.Join(cfg.SearchDomains, `","`)+`"]`)
+	}
+	section("k8s_cluster:vars", vars)
 	return b.Bytes()
 }
 

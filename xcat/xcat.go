@@ -155,6 +155,18 @@ func (c *LsdefClient) ListNetworks(ctx context.Context) ([]Network, error) {
 	return nets, nil
 }
 
+// SiteDomain returns site.domain, or "" when it is not set.
+func (c *LsdefClient) SiteDomain(ctx context.Context) (string, error) {
+	objs, err := c.lsdef(ctx, "-t", "site", "-z", "clustersite")
+	if err != nil {
+		return "", err
+	}
+	if len(objs) == 0 {
+		return "", nil
+	}
+	return objs[0].Attrs["domain"], nil
+}
+
 // IPNet returns the network as a net.IPNet, or nil when net or mask does not parse.
 func (n Network) IPNet() *net.IPNet {
 	ip := net.ParseIP(n.Net).To4()

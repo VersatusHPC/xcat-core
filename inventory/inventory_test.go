@@ -148,3 +148,20 @@ func TestWriteIfChanged(t *testing.T) {
 		t.Fatalf("content = %q", b)
 	}
 }
+
+func TestBuildSearchDomains(t *testing.T) {
+	m := &mockClient{nodes: []xcat.Node{node("cp1", "192.168.141.11", "k8s-cp", "i")}, nets: []xcat.Network{provNet}}
+	c := cfg()
+	c.SearchDomains = []string{"xcat141.lab", "example.org"}
+	got, err := Build(context.Background(), m, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "\nsearchdomains=[\"xcat141.lab\",\"example.org\"]\n"; !strings.Contains(string(got), want) {
+		t.Fatalf("no %q in\n%s", want, got)
+	}
+	got, _ = Build(context.Background(), m, cfg())
+	if strings.Contains(string(got), "searchdomains") {
+		t.Fatalf("searchdomains written with no domain:\n%s", got)
+	}
+}

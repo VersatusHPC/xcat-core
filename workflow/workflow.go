@@ -35,7 +35,8 @@ type LocalExec struct {
 	User   string // run as this local user; xcatclient takes its certificate from that user's home
 }
 
-// Run runs name with args in dir.
+// Run runs name with args in dir. A failure reads "<name>: <status>: <stderr>"; callers do
+// not add the name again.
 func (l LocalExec) Run(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
@@ -116,12 +117,12 @@ func (d *Driver) Provision(ctx context.Context, nodes []xcat.Node) error {
 		names := byImage[img]
 		sort.Strings(names)
 		if _, err := d.xcatExec().Run(ctx, "", "nodeset", strings.Join(names, ","), "osimage="+img); err != nil {
-			return fmt.Errorf("nodeset: %w", err)
+			return err
 		}
 	}
 	sort.Strings(all)
 	if _, err := d.xcatExec().Run(ctx, "", "rpower", strings.Join(all, ","), "boot"); err != nil {
-		return fmt.Errorf("rpower: %w", err)
+		return err
 	}
 	return nil
 }

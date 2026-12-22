@@ -379,11 +379,11 @@ func (l *Local) install(ctx context.Context, op *Operation, image string, log io
 	}
 	l.step(op, "nodeset")
 	if _, err := l.XcatExec.Run(ctx, "", "nodeset", id, "osimage="+image); err != nil {
-		return fmt.Errorf("nodeset: %w", err)
+		return err
 	}
 	l.step(op, "rpower boot")
 	if _, err := l.XcatExec.Run(ctx, "", "rpower", id, "boot"); err != nil {
-		return fmt.Errorf("rpower boot: %w", err)
+		return err
 	}
 	l.step(op, "wait booted")
 	tries := l.Tries

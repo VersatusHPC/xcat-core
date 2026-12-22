@@ -325,6 +325,25 @@ func TestProvisionOfAPoolNodeInstallsAndWaitsUntilBooted(t *testing.T) {
 	}
 }
 
+// A failed nodeset or rpower boot reaches the operation error in the LocalExec form, with
+// the command name once. The lab saw "nodeset: nodeset: exit status 1: ...".
+func TestProvisionErrorNamesTheXcatCommandOnce(t *testing.T) {
+	for _, c := range []struct{ frag, name string }{{"nodeset n1", "nodeset"}, {"rpower n1 boot", "rpower"}} {
+		ev := newEnv(t, "")
+		ev.x.on(c.frag, "", errors.New(c.name+": exit status 1: Error: [mn]: Cannot find the OS image"))
+		ev.l.Reserve(ev.ctx, "n1", "A", 0)
+		op, err := ev.l.Provision(ev.ctx, "n1", "img2", "A")
+		if err != nil {
+			t.Fatal(err)
+		}
+		op = ev.wait(t, op.ID)
+		if op.State != Failed || op.Error == nil || strings.Count(op.Error.Message, c.name) != 1 ||
+			!strings.Contains(op.Error.Message, "Cannot find the OS image") {
+			t.Fatalf("%s: op = %+v", c.name, op.Error)
+		}
+	}
+}
+
 func TestProvisionThatNeverBootsFails(t *testing.T) {
 	ev := newEnv(t, "")
 	ev.xc.status = func(string, int) string { return "installing" }

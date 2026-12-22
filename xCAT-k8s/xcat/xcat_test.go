@@ -130,3 +130,16 @@ func TestListNodesWithoutANoderangeListsEveryNode(t *testing.T) {
 		t.Fatalf("argv = %q", got)
 	}
 }
+
+func TestLsdefClientSiteDomain(t *testing.T) {
+	stanza := "# <xCAT data object stanza file>\n\nclustersite:\n    objtype=site\n    domain=xcat141.lab\n    master=192.168.141.1\n"
+	r := &fakeRunner{out: map[string]string{"lsdef -t site -z clustersite": stanza}}
+	d, err := (&LsdefClient{Runner: r}).SiteDomain(context.Background())
+	if err != nil || d != "xcat141.lab" {
+		t.Fatalf("SiteDomain = %q, %v; want xcat141.lab", d, err)
+	}
+	r = &fakeRunner{out: map[string]string{"lsdef -t site -z clustersite": "clustersite:\n    objtype=site\n"}}
+	if d, err := (&LsdefClient{Runner: r}).SiteDomain(context.Background()); err != nil || d != "" {
+		t.Fatalf("SiteDomain without domain = %q, %v; want empty", d, err)
+	}
+}

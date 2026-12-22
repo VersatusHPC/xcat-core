@@ -172,6 +172,15 @@ func dispatch(ctx context.Context, cmd string, o opts) error {
 		return ns, names, cp, nil
 	}
 	writeInv := func() error {
+		if o.cfg.SearchDomains == nil {
+			d, err := client.SiteDomain(ctx)
+			if err != nil {
+				return err
+			}
+			if d != "" {
+				o.cfg.SearchDomains = []string{d}
+			}
+		}
 		data, err := inventory.Build(ctx, client, o.cfg)
 		if err != nil {
 			return err

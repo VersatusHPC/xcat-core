@@ -299,3 +299,25 @@ func TestValidatePassesWithReadyNodesAndSynchronisedClocks(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// LocalExec names the failed command once, with its exit status and standard error.
+func TestLocalExecNamesTheFailedCommand(t *testing.T) {
+	_, err := LocalExec{}.Run(context.Background(), "", "sh", "-c", "echo no such image >&2; exit 3")
+	if err == nil || err.Error() != "sh: exit status 3: no such image" {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// An xCAT command failure keeps the LocalExec form: the command name appears once.
+func TestProvisionNamesTheFailedXcatCommandOnce(t *testing.T) {
+	for _, c := range []struct{ argv, name string }{
+		{"nodeset cp1,w1 osimage=imgA", "nodeset"},
+		{"rpower cp1,w1,w2 boot", "rpower"},
+	} {
+		f := &fakeExec{fail: map[string]error{c.argv: errors.New(c.name + ": exit status 1: Error: refused")}}
+		err := (&Driver{Exec: f}).Provision(context.Background(), nodes())
+		if err == nil || strings.Count(err.Error(), c.name) != 1 || !strings.Contains(err.Error(), "Error: refused") {
+			t.Fatalf("%s: err = %v", c.name, err)
+		}
+	}
+}

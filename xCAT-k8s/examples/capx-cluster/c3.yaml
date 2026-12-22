@@ -171,3 +171,18 @@ spec:
       bootstrap:
         configRef: {apiGroup: bootstrap.cluster.x-k8s.io, kind: KubeadmConfigTemplate, name: c3-md}
       infrastructureRef: {apiGroup: infrastructure.cluster.x-k8s.io, kind: XCATMachineTemplate, name: c3-md-v1.36.4}
+---
+# KCP replaces a control plane that capx failed. nodeStartupTimeoutSeconds counts from
+# the machine creation and must exceed an install (9 to 11 min); the default 600 does not.
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: MachineHealthCheck
+metadata: {name: c3-cp, namespace: capx-lab}
+spec:
+  clusterName: c3
+  selector:
+    matchLabels: {cluster.x-k8s.io/control-plane: ""}
+  checks:
+    nodeStartupTimeoutSeconds: 1800
+    unhealthyExpressions:
+    - expression: machine.has_condition("InfrastructureReady", "False", "ProvisionFailed")
+      message: capx could not install the node

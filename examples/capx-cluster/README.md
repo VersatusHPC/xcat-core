@@ -84,7 +84,8 @@ clusterctl describe cluster c1 -n capx-lab
   KCP or a MachineSet replace the machine, check the reason, not the time: `Ready False`
   starts at `Waiting`, so a timeout on it counts the install too. A capx install takes 9
   to 11 min, longer than the default `nodeStartupTimeoutSeconds` (600), which replaces a
-  machine that has no node yet. Set it above the install time.
+  machine that has no node yet. Set it above the install time. `c3.yaml` carries this check
+  for its control plane (`c3-cp`).
 
   ```yaml
   apiVersion: cluster.x-k8s.io/v1beta2

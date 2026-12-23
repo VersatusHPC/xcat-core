@@ -186,3 +186,20 @@ spec:
     unhealthyExpressions:
     - expression: machine.has_condition("InfrastructureReady", "False", "ProvisionFailed")
       message: capx could not install the node
+---
+# The c3-md MachineSet replaces a worker that capx failed, or whose node stopped
+# answering for 5 min (powered off, kubelet down). capx releases the old node.
+apiVersion: cluster.x-k8s.io/v1beta2
+kind: MachineHealthCheck
+metadata: {name: c3-md, namespace: capx-lab}
+spec:
+  clusterName: c3
+  selector:
+    matchLabels: {cluster.x-k8s.io/deployment-name: c3-md}
+  checks:
+    nodeStartupTimeoutSeconds: 1800
+    unhealthyNodeConditions:
+    - {type: Ready, status: Unknown, timeoutSeconds: 300}
+    unhealthyExpressions:
+    - expression: machine.has_condition("InfrastructureReady", "False", "ProvisionFailed")
+      message: capx could not install the node

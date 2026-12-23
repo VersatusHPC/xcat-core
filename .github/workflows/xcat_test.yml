@@ -3,7 +3,9 @@ on: [pull_request, workflow_dispatch]
 jobs:
   xcat_pr_test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # ubuntu-24.04 runners land on CPUs up to 1.67x apart in single-thread
+    # speed. The job takes 49 min on a fast one.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
       - name: Refresh package indexes

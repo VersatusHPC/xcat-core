@@ -28,7 +28,12 @@ type mhc struct {
 		} `json:"selector"`
 		Checks struct {
 			NodeStartupTimeoutSeconds *int `json:"nodeStartupTimeoutSeconds"`
-			UnhealthyExpressions      []struct {
+			UnhealthyNodeConditions   []struct {
+				Type           string `json:"type"`
+				Status         string `json:"status"`
+				TimeoutSeconds int    `json:"timeoutSeconds"`
+			} `json:"unhealthyNodeConditions"`
+			UnhealthyExpressions []struct {
 				Expression string `json:"expression"`
 				Message    string `json:"message"`
 			} `json:"unhealthyExpressions"`
@@ -72,6 +77,41 @@ func TestC3ReplacesAControlPlaneThatCapxFailed(t *testing.T) {
 		}
 	}
 	t.Fatal("c3.yaml: no MachineHealthCheck on the c3 control plane checks InfrastructureReady False/ProvisionFailed")
+}
+
+// c3Workers returns the MachineHealthChecks that select the c3-md workers.
+func c3Workers(t *testing.T) []mhc {
+	var out []mhc
+	for _, m := range healthChecks(t, "c3.yaml") {
+		if m.Spec.ClusterName == "c3" && m.Spec.Selector.MatchLabels["cluster.x-k8s.io/deployment-name"] == "c3-md" {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// The MachineSet of c3-md replaces a worker that capx failed.
+func TestC3ReplacesAWorkerThatCapxFailed(t *testing.T) {
+	for _, m := range c3Workers(t) {
+		for _, e := range m.Spec.Checks.UnhealthyExpressions {
+			if strings.Contains(e.Expression, `"InfrastructureReady", "False", "ProvisionFailed"`) {
+				return
+			}
+		}
+	}
+	t.Fatal("c3.yaml: no MachineHealthCheck on the c3-md workers checks InfrastructureReady False/ProvisionFailed")
+}
+
+// The MachineSet of c3-md replaces a worker whose kubelet stops answering (node powered off).
+func TestC3ReplacesAWorkerThatStopsAnswering(t *testing.T) {
+	for _, m := range c3Workers(t) {
+		for _, c := range m.Spec.Checks.UnhealthyNodeConditions {
+			if c.Type == "Ready" && c.Status == "Unknown" && c.TimeoutSeconds > 0 {
+				return
+			}
+		}
+	}
+	t.Fatal("c3.yaml: no MachineHealthCheck on the c3-md workers checks node Ready Unknown")
 }
 
 // Every example MachineHealthCheck outlasts an install and carries the message the API requires.

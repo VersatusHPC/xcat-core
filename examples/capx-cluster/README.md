@@ -145,7 +145,13 @@ kubectl -n capx-lab patch machinedeployment c3-md --type merge -p \
     {"apiGroup":"infrastructure.cluster.x-k8s.io","kind":"XCATMachineTemplate","name":"c3-md-v1.36.8"}}}}}'
 ```
 
-- Each rollout adds one machine before it deletes one (surge 1), so it needs one free
-  pool node in the groups of the template. With no free node the new machine stays
+- The control-plane rollout adds one machine before it deletes one (surge 1), so it
+  needs one free pool node in group `capx-cp`. With no free node the new machine stays
   `Pending` and the rollout waits.
+- The worker rollout of `c3-md` deletes one machine before it adds one (`maxSurge: 0`,
+  `maxUnavailable: 1`), so it needs no free node and the cluster has one worker less
+  during the move. Keep it so: with surge 1 and no free node, a worker installed from a
+  broken template is never replaced. Cluster API does not remediate a machine of the old
+  MachineSet during a rollout (`OwnerRemediated False: pending removal due to rollout`),
+  and that machine keeps its node.
 - The deleted machine's node is powered off and released, and the next rollout can use it.

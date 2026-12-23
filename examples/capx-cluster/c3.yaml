@@ -164,6 +164,12 @@ metadata: {name: c3-md, namespace: capx-lab}
 spec:
   clusterName: c3
   replicas: 1
+  # A pool has no spare node: delete the old worker first. With surge 1 the new worker
+  # stays Pending, and Cluster API does not remediate a failed worker during a rollout.
+  rollout:
+    strategy:
+      type: RollingUpdate
+      rollingUpdate: {maxSurge: 0, maxUnavailable: 1}
   template:
     spec:
       clusterName: c3

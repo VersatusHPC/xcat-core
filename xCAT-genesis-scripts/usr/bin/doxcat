@@ -8,6 +8,18 @@
 
 log_label="xcat.genesis.doxcat"
 
+# rsyslogd resolves the hostname at start. Genesis boots with "(none)" and no /etc/hosts.
+genesis_provisional_hostname() {
+    local hosts=/etc/hosts
+    case $(hostname 2>/dev/null) in
+        '' | '(none)') hostname localhost ;;
+    esac
+    if ! grep -qs '^[^#]*[[:space:]]localhost\([[:space:]]\|$\)' $hosts; then
+        printf '127.0.0.1 localhost\n::1 localhost\n' >>$hosts
+    fi
+}
+genesis_provisional_hostname
+
 # Start rsyslogd and log into a local file specified in /etc/rsyslog.conf
 # Later, once xCAT MN is known, dhclient-script will change
 # rsyslog.conf file to send log entries to xCAT MN

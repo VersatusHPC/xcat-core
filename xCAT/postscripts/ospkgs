@@ -938,9 +938,17 @@ else
            i=$((i+1))
      done
 
-    if pmatch "$OSVER" "openeuler*" && [ "$keeprepo" -ne 1 ]; then
+    # The release package of the distribution leaves its internet repositories
+    # enabled, under file names that change between releases. --keeprepo asks
+    # for the repositories of the node.
+    if [ "$keeprepo" -ne 1 ]; then
         xcat_dnf_repositories="xCAT-$OSVER-path*"
-        yumcmd=xcat_dnf_scoped
+        if pmatch "$OSVER" "openeuler*"; then
+            yumcmd=xcat_dnf_scoped
+        else
+            xcat_rpm_command=$yumcmd
+            yumcmd=xcat_rpm_scoped
+        fi
     fi
 
     #import the release key?

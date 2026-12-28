@@ -309,6 +309,24 @@ genesis_dhcp_command() {
     return 0
 }
 
+# Wait for the IPv6 link-local address of one nic to finish duplicate address detection.
+# Returns non-zero after the last try.
+genesis_wait_nic_linklocal() {
+    local nic="$1"
+    local tries="${2:-100}"
+    local address
+    while [ "$tries" -gt 0 ]; do
+        address=$(ip -6 -o addr show dev "$nic" scope link 2>/dev/null)
+        case $address in
+            *tentative*) ;;
+            *inet6*) return 0 ;;
+        esac
+        tries=$((tries - 1))
+        sleep 0.1
+    done
+    return 1
+}
+
 # Run the client genesis_dhcp_command chose. The caller backgrounds this.
 genesis_start_dhcp() {
     local family=$1
@@ -319,6 +337,11 @@ genesis_start_dhcp() {
     if [ -z "$command" ]; then
         logger -s -t $log_label -p local4.err "The image carries no DHCP client, so $nic gets no IPv$family address."
         return 1
+    fi
+    # dhclient -6 binds to the link-local address, and the bind fails while that address is
+    # tentative. dhclient then exits with "Can't bind to dhcp address".
+    if [ "$family" = 6 ]; then
+        genesis_wait_nic_linklocal "$nic"
     fi
     $command
 }

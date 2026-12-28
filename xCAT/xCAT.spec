@@ -104,6 +104,8 @@ Requires: (/usr/sbin/dhcpd if openEuler-release else ((kea and kea-hooks) if (sy
 Requires: radvd
 # On RHEL this pulls in openssh-server, on SLES it pulls in openssh
 Requires: /usr/bin/ssh
+# switchdiscover -s snmp runs snmpwalk. EL ships it in net-snmp-utils, openSUSE in net-snmp.
+Requires: /usr/bin/snmpwalk
 # computes.log and cluster.log come from /etc/rsyslog.d/xcat-*.conf. Leap 16 installs no
 # syslog daemon by default.
 Requires: rsyslog

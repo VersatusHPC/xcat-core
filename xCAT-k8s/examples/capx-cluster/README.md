@@ -18,16 +18,24 @@ cluster. Measured on the xcat141 lab (xcat-internal #462, Phase 4).
 clusterctl init --bootstrap kubeadm --control-plane kubeadm
 ```
 
-`clusterctl init` puts the controllers on any node. Pool nodes are reinstalled, so
-move the controllers to the control planes before the first workload cluster:
+`clusterctl init` puts the controllers on any node, and cert-manager has no
+control-plane toleration, so it can run only on a worker. Pool nodes are reinstalled,
+so move the controllers to the control planes before the first workload cluster.
+`pin-cp.json` adds a control-plane node selector and toleration and keeps the other
+selectors:
 
 ```
-P='{"spec":{"template":{"spec":{"nodeSelector":{"node-role.kubernetes.io/control-plane":""},
-  "tolerations":[{"key":"node-role.kubernetes.io/control-plane","operator":"Exists","effect":"NoSchedule"}]}}}}'
 for ns in cert-manager capi-system capi-kubeadm-bootstrap-system capi-kubeadm-control-plane-system; do
-  for d in $(kubectl -n $ns get deploy -o name); do kubectl -n $ns patch $d --type merge -p "$P"; done
+  for d in $(kubectl -n $ns get deploy -o name); do
+    kubectl -n $ns patch $d --type merge --patch-file pin-cp.json
+  done
+  kubectl -n $ns rollout status deploy --timeout 300s
 done
+kubectl get pods -A -o wide | grep -E 'capi|cert-manager'   # NODE: control planes only
 ```
+
+`clusterctl init` and `clusterctl upgrade apply` write the Deployments again. Apply
+the pin again after each.
 
 ## 2. CRDs and RBAC
 

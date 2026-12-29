@@ -451,6 +451,9 @@ case "$XCATDEBUGMODE" in
     ;;
 esac
 
+# remoteshell started sshd in this chroot for syncfiles. Stop it before anaconda reboots.
+[ -f /xcatpost/xcatlib.sh ] && ( . /xcatpost/xcatlib.sh && xcat_stop_chroot_sshd )
+
 msgutil_r "$MASTER_IP" "info" "finished firstboot preparation, sending request to $MASTER:3002 for changing status..." "/var/log/xcat/xcat.log" "$log_label"
 # The following command should always be run to prevent infinite installation loops
 updateflag.awk "$MASTER_IP" 3002

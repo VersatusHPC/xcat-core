@@ -544,6 +544,40 @@ func TestRunningOperationIsInterruptedAfterARestart(t *testing.T) {
 	ev.l.Wait()
 }
 
+// A graceful stop of the service cancels the running operation. Its record names the stop,
+// as after a hard restart, and not the canceled context.
+func TestRunningOperationNamesAGracefulStop(t *testing.T) {
+	ev := newEnv(t, "")
+	gate := make(chan struct{})
+	defer close(gate)
+	ev.x.rules = append(ev.x.rules, rule{frag: "rpower n1 off", gate: gate})
+	ev.l.Reserve(ev.ctx, "n1", "A", 0)
+	op, err := ev.l.SetPower(ev.ctx, "n1", PowerOff, "A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 1000 && ev.x.count("rpower n1 off") == 0; i++ {
+		time.Sleep(time.Millisecond)
+	}
+	ev.stop()
+	ev.l.Wait()
+	// The next service reads the record that the stopped one wrote.
+	ev2 := newEnv(t, ev.dir)
+	got, err := ev2.l.GetOperation(ev2.ctx, op.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != Interrupted || got.Error == nil {
+		t.Fatalf("after a graceful stop: %+v", got)
+	}
+	if !strings.Contains(got.Error.Message, "the service stopped during step") {
+		t.Errorf("message does not name the stop: %q", got.Error.Message)
+	}
+	if strings.Contains(got.Error.Message, "context canceled") {
+		t.Errorf("message names the canceled context: %q", got.Error.Message)
+	}
+}
+
 func TestStatusReportsPowerReservationAndOperation(t *testing.T) {
 	ev := newEnv(t, "")
 	ev.x.on("rpower n1 stat", "n1: off\n", nil)

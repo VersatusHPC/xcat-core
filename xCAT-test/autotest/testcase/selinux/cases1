@@ -76,7 +76,7 @@ check:output=~Enforcing
 cmd:xdsh $$SN cat /proc/cmdline
 check:rc==0
 check:output!~selinux=0
-cmd:xdsh $$SN "rpm -q xCAT-selinux"
+cmd:xdsh $$SN "rpm -q --whatprovides xCAT-selinux"
 check:rc==0
 cmd:xdsh $$SN "semodule -l | grep -x -E 'xcat([[:space:]].*)?'"
 check:rc==0

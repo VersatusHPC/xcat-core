@@ -48,6 +48,11 @@ So ``mknetboot`` writes ``selinux=0`` for every stateless node, whatever
 xCAT runs in two permissive domains
 -----------------------------------
 
+xcat-dep ships the module in one package per release: ``xCAT-selinux-el8``,
+``xCAT-selinux-el9``, ``xCAT-selinux-el10`` and ``xCAT-selinux-leap16``. Each one provides
+``xCAT-selinux`` and requires the base policy of its release, so ``dnf`` installs the one
+that fits the node.
+
 ``xCAT-selinux`` defines ``xcat_t`` for ``xcatd`` and the xCAT client commands, and
 ``xcat_image_t`` for the image build. The module declares both domains permissive, so
 the kernel records an access that is outside the rules instead of refusing it. The host

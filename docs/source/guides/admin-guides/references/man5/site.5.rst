@@ -92,6 +92,12 @@ site Attributes:
    -------------
   DHCP ATTRIBUTES
    -------------
+   dhcpbackend:  The DHCP implementation used by makedhcp. Valid values are auto,
+                 isc, and kea. The default is auto. In auto mode, xCAT uses ISC
+                 DHCP when the ISC server (dhcpd) is installed, and Kea DHCP
+                 otherwise. A node where makedhcp already configured Kea keeps
+                 Kea while Kea is installed.
+
    dhcpomapialgorithm:  The TSIG algorithm used by BIND DDNS and, for legacy
                         ISC DHCP, OMAPI. Valid values are hmac-md5,
                         hmac-sha1, hmac-sha224, hmac-sha256, hmac-sha384,

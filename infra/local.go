@@ -90,7 +90,7 @@ func (l *Local) Start(ctx context.Context) error {
 		}
 		if !op.Done() {
 			op.State = Interrupted
-			op.Error = Errorf(ReasonInternal, op.Node, "the service stopped during step %q; check the node, and resume it (POST /v1/nodes/%s/resume) for a worker", op.Step, op.Node)
+			op.Error = stopped(&op)
 			op.Updated = l.now()
 			if err := l.saveLocked(&op); err != nil {
 				return err
@@ -102,6 +102,12 @@ func (l *Local) Start(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// stopped is the error of an operation that the service stopped. The step is where a
+// resume starts.
+func stopped(op *Operation) *Error {
+	return Errorf(ReasonInternal, op.Node, "the service stopped during step %q; check the node, and resume it (POST /v1/nodes/%s/resume) for a worker", op.Step, op.Node)
 }
 
 // Wait blocks until every started operation has ended.
@@ -490,7 +496,7 @@ func (l *Local) runOp(op *Operation, run func(context.Context, *Operation, io.Wr
 		op.State = Succeeded
 	case l.ctx.Err() != nil:
 		op.State = Interrupted
-		op.Error = toError(op.Node, err)
+		op.Error = stopped(op)
 	default:
 		op.State = Failed
 		op.Error = toError(op.Node, err)

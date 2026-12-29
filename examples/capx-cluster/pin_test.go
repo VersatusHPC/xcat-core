@@ -26,11 +26,13 @@ var (
 	}
 )
 
-// clusterctlPods are the pod specs as clusterctl v1.15 installs them on xcat141.
+// clusterctlPods are the pod specs of the cert-manager v1.21.3 and Cluster API v1.15.0
+// release manifests that clusterctl installed on xcat141.
 var clusterctlPods = map[string]corev1.PodSpec{
 	"cert-manager": {NodeSelector: map[string]string{"kubernetes.io/os": "linux"}},
-	"capi-controller-manager": {Tolerations: []corev1.Toleration{{
-		Key: "node-role.kubernetes.io/control-plane", Effect: corev1.TaintEffectNoSchedule}}},
+	"capi-controller-manager": {Tolerations: []corev1.Toleration{
+		{Key: "node-role.kubernetes.io/master", Effect: corev1.TaintEffectNoSchedule},
+		{Key: "node-role.kubernetes.io/control-plane", Effect: corev1.TaintEffectNoSchedule}}},
 }
 
 // fits is the node selector and taint part of the scheduler filter.

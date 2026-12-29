@@ -35,7 +35,8 @@ kubectl get pods -A -o wide | grep -E 'capi|cert-manager'   # NODE: control plan
 ```
 
 `clusterctl init` and `clusterctl upgrade apply` write the Deployments again. Apply
-the pin again after each.
+the pin again after each. On xcat141 an upgrade from v1.15.0 to v1.15.1 dropped the pin,
+and all three Cluster API controllers started on pool nodes.
 
 ## 2. CRDs and RBAC
 

@@ -9,7 +9,7 @@ use File::Basename qw(dirname);
 use File::Spec;
 use IO::Handle;
 
-our @EXPORT_OK = qw(repo_path slurp_repo_file);
+our @EXPORT_OK = qw(repo_path slurp_repo_file debian_installed_files);
 
 my $module_dir = dirname( File::Spec->rel2abs(__FILE__) );
 my $repo_root = abs_path(
@@ -52,6 +52,25 @@ sub slurp_repo_file {
     return $contents;
 }
 
+sub debian_installed_files {
+    my ($dest_re) = @_;
+    my @files;
+    foreach my $install ( glob( repo_path('*/debian/install') ) ) {
+        my $pkgdir = $install;
+        $pkgdir =~ s{/debian/install\z}{};
+        open( my $fh, '<', $install ) or die "Unable to open $install for reading: $!";
+        while ( my $line = <$fh> ) {
+            next if $line =~ /^\s*(?:#|$)/;
+            my ( $src, $dest ) = split ' ', $line;
+            next unless defined($dest) && $dest =~ $dest_re;
+            push @files, glob("$pkgdir/$src");
+        }
+        close($fh) or die "Unable to close $install: $!";
+    }
+
+    return @files;
+}
+
 1;
 
 __END__
@@ -69,5 +88,10 @@ Returns the absolute path for a repository-relative path.
 =head2 slurp_repo_file
 
 Reads a repository-relative file in raw mode and returns its complete contents.
+
+=head2 debian_installed_files
+
+Takes a regex for an install destination. Reads every C<*/debian/install> file of the
+tree and returns the absolute source paths that a deb installs into a matching directory.
 
 =cut

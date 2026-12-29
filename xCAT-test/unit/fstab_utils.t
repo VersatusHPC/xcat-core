@@ -66,7 +66,7 @@ is_deeply(
         entries(read_text($fstab)),
         [
             [ '/dev/sda1',    '/',         'xfs', 'defaults',      0, 1 ],
-            [ 'mn:/tftpboot', '/tftpboot', 'nfs', 'timeo=14,intr', 1, 2 ],
+            [ 'mn:/tftpboot', '/tftpboot', 'nfs', 'timeo=14,intr,acregmin=0,acregmax=0', 1, 2 ],
             [ 'mn:/install',  '/install',  'nfs', 'timeo=14,intr', 1, 2 ],
         ],
         'a service node fstab keeps its own entries and gets the NFS entries with dump 1 and pass 2'

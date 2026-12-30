@@ -1191,11 +1191,11 @@ func TestStoppedNamesResumeOnlyInTheLifecycle(t *testing.T) {
 	for _, c := range []struct {
 		kind, step, want, not string
 	}{
-		{"add", "lifecycle add: wait-ssh", "POST /v1/nodes/w1/resume", "/v1/nodes/w1/add"},
-		{"resume", "lifecycle resume add: wait-ssh", "POST /v1/nodes/w1/resume", "/v1/nodes/w1/add"},
-		{"add", "chdef -p groups=k8s-worker", "POST /v1/nodes/w1/add", "/resume"},
-		{"provision", "wait booted", "POST /v1/nodes/w1/provision", "/resume"},
-		{"power-off", "rpower softoff", "POST /v1/nodes/w1/power", "/resume"},
+		{"add", "lifecycle add: wait-ssh", "POST /v1/nodes/w1/resume)", "/v1/nodes/w1/add"},
+		{"resume", "lifecycle resume add: wait-ssh", "POST /v1/nodes/w1/resume)", "/v1/nodes/w1/add"},
+		{"add", "chdef -p groups=k8s-worker", "POST /v1/nodes/w1/add)", "/resume"},
+		{"provision", "wait booted", "POST /v1/nodes/w1/provision)", "/resume"},
+		{"power-off", "rpower softoff", "POST /v1/nodes/w1/power)", "/resume"},
 	} {
 		msg := stopped(&Operation{Node: "w1", Kind: c.kind, Step: c.step}).Message
 		if !strings.Contains(msg, c.want) || strings.Contains(msg, c.not) || !strings.Contains(msg, "the service stopped during step") {

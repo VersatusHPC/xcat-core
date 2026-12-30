@@ -1147,3 +1147,59 @@ func TestPowerOffOfAPoolNodeThatDoesNotStopCutsThePower(t *testing.T) {
 		t.Fatalf("rpower off %d times, stat %d times", n, *stats)
 	}
 }
+
+// A graceful stop of a provision on a pool node: that operation runs no lifecycle, so the
+// record must not send its reader to resume, which refuses a pool node.
+func TestStoppedProvisionOfAPoolNodeNamesANewProvision(t *testing.T) {
+	ev := newEnv(t, "")
+	gate := make(chan struct{})
+	defer close(gate)
+	ev.x.rules = append(ev.x.rules, rule{frag: "nodeset n1", gate: gate})
+	ev.l.Reserve(ev.ctx, "n1", "A", 0)
+	op, err := ev.l.ProvisionWithBootstrap(ev.ctx, "n1", "img2", "A", []byte("#cloud-config\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 1000 && ev.x.count("nodeset n1") == 0; i++ {
+		time.Sleep(time.Millisecond)
+	}
+	ev.stop()
+	ev.l.Wait()
+	ev2 := newEnv(t, ev.dir)
+	got, err := ev2.l.GetOperation(ev2.ctx, op.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != Interrupted || got.Error == nil {
+		t.Fatalf("after a graceful stop: %+v", got)
+	}
+	msg := got.Error.Message
+	if strings.Contains(msg, "/resume") {
+		t.Errorf("message sends a pool node to resume: %q", msg)
+	}
+	if !strings.Contains(msg, `step "nodeset"`) || !strings.Contains(msg, "POST /v1/nodes/n1/provision") {
+		t.Errorf("message does not name the step and a new provision: %q", msg)
+	}
+	if _, err := ev2.l.Resume(ev2.ctx, "n1", "A"); err == nil {
+		t.Errorf("resume of a pool node was accepted")
+	}
+}
+
+// The stop text names resume only for an operation that stopped inside the lifecycle,
+// where a journal exists.
+func TestStoppedNamesResumeOnlyInTheLifecycle(t *testing.T) {
+	for _, c := range []struct {
+		kind, step, want, not string
+	}{
+		{"add", "lifecycle add: wait-ssh", "POST /v1/nodes/w1/resume)", "/v1/nodes/w1/add"},
+		{"resume", "lifecycle resume add: wait-ssh", "POST /v1/nodes/w1/resume)", "/v1/nodes/w1/add"},
+		{"add", "chdef -p groups=k8s-worker", "POST /v1/nodes/w1/add)", "/resume"},
+		{"provision", "wait booted", "POST /v1/nodes/w1/provision)", "/resume"},
+		{"power-off", "rpower softoff", "POST /v1/nodes/w1/power)", "/resume"},
+	} {
+		msg := stopped(&Operation{Node: "w1", Kind: c.kind, Step: c.step}).Message
+		if !strings.Contains(msg, c.want) || strings.Contains(msg, c.not) || !strings.Contains(msg, "the service stopped during step") {
+			t.Errorf("%s at %q: %q", c.kind, c.step, msg)
+		}
+	}
+}

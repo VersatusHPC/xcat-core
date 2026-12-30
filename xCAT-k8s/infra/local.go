@@ -104,10 +104,14 @@ func (l *Local) Start(ctx context.Context) error {
 	return nil
 }
 
-// stopped is the error of an operation that the service stopped. The step is where a
-// resume starts.
+// stopped is the error of an operation that the service stopped. Only a step inside
+// the lifecycle has a journal that resume continues; Resume refuses every other one.
 func stopped(op *Operation) *Error {
-	return Errorf(ReasonInternal, op.Node, "the service stopped during step %q; check the node, and resume it (POST /v1/nodes/%s/resume) for a worker", op.Step, op.Node)
+	if strings.HasPrefix(op.Step, "lifecycle ") {
+		return Errorf(ReasonInternal, op.Node, "the service stopped during step %q; check the node, and resume it (POST /v1/nodes/%s/resume)", op.Step, op.Node)
+	}
+	path, _, _ := strings.Cut(op.Kind, "-") // power-on, power-off, power-reboot -> power
+	return Errorf(ReasonInternal, op.Node, "the service stopped during step %q; check the node, and start the operation again (POST /v1/nodes/%s/%s)", op.Step, op.Node, path)
 }
 
 // Wait blocks until every started operation has ended.

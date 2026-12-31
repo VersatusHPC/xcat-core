@@ -250,7 +250,12 @@ func (r *Reconciler) follow(ctx context.Context, m *Machine) (Result, error) {
 			}
 			if n >= MaxInterruptedProvisions {
 				m.Status.Operation = ""
-				fail(m, "ProvisionFailed", "operation %s on %s: provision interrupted %d times", op.ID, m.Status.Node, n)
+				why := op.State
+				if op.Error != nil {
+					why = op.Error.Message
+				}
+				fail(m, "ProvisionFailed", "operation %s on %s: provision interrupted %d times; last stopped in step %q: %s",
+					op.ID, m.Status.Node, n, op.Step, why)
 				return Result{}, nil
 			}
 			next, err := r.Infra.ProvisionWithBootstrap(ctx, m.Status.Node, m.Image, Owner(m), m.Bootstrap)

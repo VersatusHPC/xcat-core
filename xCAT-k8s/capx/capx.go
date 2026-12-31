@@ -250,12 +250,9 @@ func (r *Reconciler) follow(ctx context.Context, m *Machine) (Result, error) {
 			}
 			if n >= MaxInterruptedProvisions {
 				m.Status.Operation = ""
-				why := op.State
-				if op.Error != nil {
-					why = op.Error.Message
-				}
-				fail(m, "ProvisionFailed", "operation %s on %s: provision interrupted %d times; last stopped in step %q: %s",
-					op.ID, m.Status.Node, n, op.Step, why)
+				// The record text tells an API user to start the operation again; capx does not.
+				fail(m, "ProvisionFailed", "operation %s on %s: provision interrupted %d times; the infrastructure"+
+					" API service stopped in step %q of the last one", op.ID, m.Status.Node, n, op.Step)
 				return Result{}, nil
 			}
 			next, err := r.Infra.ProvisionWithBootstrap(ctx, m.Status.Node, m.Image, Owner(m), m.Bootstrap)

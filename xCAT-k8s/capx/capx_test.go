@@ -696,9 +696,33 @@ func TestRepeatedServiceRestartsNameTheLastStop(t *testing.T) {
 		run(t, r, m)
 	}
 	last := steps[(MaxInterruptedProvisions-1)%len(steps)]
-	want := fmt.Sprintf("last stopped in step %q: the service stopped during step %q", last, last)
+	want := fmt.Sprintf("the infrastructure API service stopped in step %q of the last one", last)
 	if m.Status.Phase != PhaseFailed || !strings.Contains(m.Status.FailureMessage, want) {
 		t.Fatalf("failure message %q, want it to contain %q", m.Status.FailureMessage, want)
+	}
+}
+
+// The record of a stopped operation tells an API user how to start it again. capx does not
+// start a fourth provision, so a failed machine must not repeat that call.
+func TestRepeatedServiceRestartsDoNotNameAnAPICall(t *testing.T) {
+	f := newFake(node("n1", "", "compute"))
+	m := machine("m1", "c1", "compute")
+	m.Bootstrap = []byte("x")
+	r := rec(f)
+	run(t, r, m)
+	for i := 0; i < MaxInterruptedProvisions; i++ {
+		f.interrupt("wait booted")
+		f.mu.Lock()
+		for _, op := range f.ops {
+			if op.Error != nil {
+				op.Error.Message += "; check the node, and start the operation again (POST /v1/nodes/n1/provision)"
+			}
+		}
+		f.mu.Unlock()
+		run(t, r, m)
+	}
+	if m.Status.Phase != PhaseFailed || strings.Contains(m.Status.FailureMessage, "POST") {
+		t.Fatalf("phase %s failure message %q", m.Status.Phase, m.Status.FailureMessage)
 	}
 }
 

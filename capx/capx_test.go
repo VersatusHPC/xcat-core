@@ -682,6 +682,26 @@ func TestRepeatedServiceRestartsFailTheMachine(t *testing.T) {
 	}
 }
 
+// The failure after the last interrupted provision names where and why that provision
+// stopped, so the operator can tell a crash loop of the service from a node that hangs.
+func TestRepeatedServiceRestartsNameTheLastStop(t *testing.T) {
+	f := newFake(node("n1", "", "compute"))
+	m := machine("m1", "c1", "compute")
+	m.Bootstrap = []byte("x")
+	r := rec(f)
+	run(t, r, m)
+	steps := []string{"nodeset", "rpower boot", "wait ssh"}
+	for i := 0; i < MaxInterruptedProvisions; i++ {
+		f.interrupt(steps[i%len(steps)])
+		run(t, r, m)
+	}
+	last := steps[(MaxInterruptedProvisions-1)%len(steps)]
+	want := fmt.Sprintf("last stopped in step %q: the service stopped during step %q", last, last)
+	if m.Status.Phase != PhaseFailed || !strings.Contains(m.Status.FailureMessage, want) {
+		t.Fatalf("failure message %q, want it to contain %q", m.Status.FailureMessage, want)
+	}
+}
+
 // An operation that another owner left interrupted on the node is not a reason to retry.
 func TestInterruptedOperationsOfAnotherOwnerAreNotCounted(t *testing.T) {
 	f := newFake(node("n1", "", "compute"))

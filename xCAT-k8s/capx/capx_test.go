@@ -407,6 +407,27 @@ func TestDeletePowersOffThenReleases(t *testing.T) {
 	}
 }
 
+// A machine whose install never succeeded has no OS to shut down in order: capx cuts the
+// power, so the delete does not wait for softoff polls on a node in the installer.
+func TestDeleteOfAMachineThatNeverProvisionedCutsThePower(t *testing.T) {
+	f := newFake(node("n1", "", "compute"))
+	m := machine("m1", "c1", "compute")
+	m.Bootstrap = []byte("x")
+	r := rec(f)
+	run(t, r, m)
+	f.finish(infra.Failed, &infra.Error{Reason: infra.ReasonInternal, Message: "nodeset: exit status 1"})
+	run(t, r, m)
+	m.Deleting = true
+	run(t, r, m)
+	if f.count("power n1 cut") != 1 || f.count("power n1 off") != 0 {
+		t.Fatalf("calls %v", f.calls)
+	}
+	f.finish(infra.Succeeded, nil)
+	if res := run(t, r, m); !res.Done || f.count("release n1") != 1 || f.count("power") != 1 {
+		t.Fatalf("after power cut: %+v calls %v", res, f.calls)
+	}
+}
+
 func TestDeleteDuringProvisioningWaitsForTheOperation(t *testing.T) {
 	f := newFake(node("n1", "", "compute"))
 	m := machine("m1", "c1", "compute")

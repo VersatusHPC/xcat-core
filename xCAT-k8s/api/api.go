@@ -267,9 +267,9 @@ func (s *Server) power(ctx context.Context, r *http.Request, x *exchange) (int, 
 		return 0, nil, err
 	}
 	switch infra.PowerState(b.State) {
-	case infra.PowerOn, infra.PowerOff, infra.PowerReboot:
+	case infra.PowerOn, infra.PowerOff, infra.PowerReboot, infra.PowerCut:
 	default:
-		return 0, nil, infra.Errorf(infra.ReasonInvalid, x.node, "state %q: want on, off or reboot", b.State)
+		return 0, nil, infra.Errorf(infra.ReasonInvalid, x.node, "state %q: want on, off, reboot or cut", b.State)
 	}
 	op, err := s.Provider.SetPower(ctx, x.node, infra.PowerState(b.State), b.Owner)
 	return http.StatusAccepted, op, err

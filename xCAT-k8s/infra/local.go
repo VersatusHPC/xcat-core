@@ -110,7 +110,7 @@ func stopped(op *Operation) *Error {
 	if strings.HasPrefix(op.Step, "lifecycle ") {
 		return Errorf(ReasonInternal, op.Node, "the service stopped during step %q; check the node, and resume it (POST /v1/nodes/%s/resume)", op.Step, op.Node)
 	}
-	path, _, _ := strings.Cut(op.Kind, "-") // power-on, power-off, power-reboot -> power
+	path, _, _ := strings.Cut(op.Kind, "-") // power-on, power-off, power-cut -> power
 	return Errorf(ReasonInternal, op.Node, "the service stopped during step %q; check the node, and start the operation again (POST /v1/nodes/%s/%s)", op.Step, op.Node, path)
 }
 
@@ -310,19 +310,22 @@ func (l *Local) Provision(ctx context.Context, id, image, owner string) (Operati
 }
 
 var powerKinds = map[PowerState]lifecycle.Kind{PowerOn: lifecycle.PowerOn, PowerOff: lifecycle.PowerOff, PowerReboot: lifecycle.Reboot}
-var rpowerVerb = map[PowerState]string{PowerOn: "on", PowerOff: "off", PowerReboot: "reset"}
+var rpowerVerb = map[PowerState]string{PowerOn: "on", PowerOff: "off", PowerReboot: "reset", PowerCut: "off"}
 
 // SetPower changes the power state. A Kubernetes worker goes through lifecycle, so it is
 // drained before off or reboot.
 func (l *Local) SetPower(ctx context.Context, id string, s PowerState, owner string) (Operation, error) {
-	if _, ok := powerKinds[s]; !ok {
-		return Operation{}, Errorf(ReasonInvalid, id, "power state %q: want on, off or reboot", s)
+	if _, ok := rpowerVerb[s]; !ok {
+		return Operation{}, Errorf(ReasonInvalid, id, "power state %q: want on, off, reboot or cut", s)
 	}
 	n, err := l.owned(ctx, id, owner)
 	if err != nil {
 		return Operation{}, err
 	}
 	kind := "power-" + string(s)
+	if s == PowerCut && l.role(n) == RoleWorker {
+		return Operation{}, Errorf(ReasonUnsafe, id, "a worker is drained before it stops; use off")
+	}
 	if l.role(n) == RoleWorker {
 		if err := l.interrupted(id); err != nil {
 			return Operation{}, err

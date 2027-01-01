@@ -77,6 +77,7 @@ const (
 	PowerOn     PowerState = "on"
 	PowerOff    PowerState = "off"
 	PowerReboot PowerState = "reboot"
+	PowerCut    PowerState = "cut" // rpower off without an OS shutdown first
 )
 
 // Kubernetes roles, from the xCAT groups.
@@ -111,7 +112,7 @@ type BootstrapStatus struct {
 type Operation struct {
 	ID             string    `json:"id"`
 	Node           string    `json:"node"`
-	Kind           string    `json:"kind"` // provision, power-on, power-off, power-reboot
+	Kind           string    `json:"kind"` // provision, power-on, power-off, power-reboot, power-cut
 	Image          string    `json:"image,omitempty"`
 	Owner          string    `json:"owner"`
 	Principal      string    `json:"principal"`

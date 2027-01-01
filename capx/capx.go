@@ -373,6 +373,7 @@ func (r *Reconciler) delete(ctx context.Context, m *Machine) (Result, error) {
 		return Result{}, err
 	}
 	poweredOff := m.Cleanup == CleanupRelease
+	installed := false
 	ops, err := r.Infra.ListOperations(ctx, node)
 	if err != nil {
 		return Result{}, err
@@ -385,10 +386,18 @@ func (r *Reconciler) delete(ctx context.Context, m *Machine) (Result, error) {
 			m.Status.Operation = op.ID
 			return r.wait(), nil // never act on a node that is being changed
 		}
-		poweredOff = poweredOff || op.Kind == "power-off" && op.State == infra.Succeeded
+		ok := op.State == infra.Succeeded
+		poweredOff = poweredOff || ok && (op.Kind == "power-off" || op.Kind == "power-cut")
+		installed = installed || ok && op.Kind == "provision"
 	}
 	if !poweredOff {
-		op, err := r.Infra.SetPower(ctx, node, infra.PowerOff, owner)
+		// A node with no completed install runs no cluster service and holds no virtual
+		// IP. An OS shutdown there only waits for its polls to end.
+		state := infra.PowerOff
+		if !installed {
+			state = infra.PowerCut
+		}
+		op, err := r.Infra.SetPower(ctx, node, state, owner)
 		if err != nil {
 			return Result{}, err
 		}

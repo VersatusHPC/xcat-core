@@ -112,7 +112,7 @@ type BootstrapStatus struct {
 type Operation struct {
 	ID             string    `json:"id"`
 	Node           string    `json:"node"`
-	Kind           string    `json:"kind"` // provision, power-on, power-off, power-reboot
+	Kind           string    `json:"kind"` // provision, power-on, power-off, power-reboot, power-cut
 	Image          string    `json:"image,omitempty"`
 	Owner          string    `json:"owner"`
 	Principal      string    `json:"principal"`

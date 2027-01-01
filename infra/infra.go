@@ -77,6 +77,7 @@ const (
 	PowerOn     PowerState = "on"
 	PowerOff    PowerState = "off"
 	PowerReboot PowerState = "reboot"
+	PowerCut    PowerState = "cut" // rpower off without an OS shutdown first
 )
 
 // Kubernetes roles, from the xCAT groups.

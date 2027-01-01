@@ -1148,6 +1148,35 @@ func TestPowerOffOfAPoolNodeThatDoesNotStopCutsThePower(t *testing.T) {
 	}
 }
 
+// A node that never finished an install has no service to stop in order and no virtual
+// IP to give up. Power cut skips the OS shutdown and its polls.
+func TestPowerCutOfAPoolNodeSkipsTheShutdown(t *testing.T) {
+	ev := newEnv(t, "")
+	stats := statOff(ev, 100)
+	ev.l.Reserve(ev.ctx, "n1", "A", 0)
+	op, err := ev.l.SetPower(ev.ctx, "n1", PowerCut, "A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if op = ev.wait(t, op.ID); op.State != Succeeded || op.Kind != "power-cut" {
+		t.Fatalf("op = %+v", op)
+	}
+	if n := ev.x.count("rpower n1 off"); n != 1 || ev.x.count("softoff") != 0 || *stats != 0 {
+		t.Fatalf("rpower off %d times, stat %d times\n%s", n, *stats, strings.Join(ev.x.list(), "\n"))
+	}
+}
+
+// A Kubernetes worker is drained before it stops; a power cut would skip the drain.
+func TestPowerCutOfAWorkerIsRefused(t *testing.T) {
+	ev := newEnv(t, "")
+	ev.l.Reserve(ev.ctx, "w1", "A", 0)
+	_, err := ev.l.SetPower(ev.ctx, "w1", PowerCut, "A")
+	reason(t, err, ReasonUnsafe)
+	if n := ev.x.count("rpower"); n != 0 {
+		t.Fatalf("xCAT commands ran: %v", ev.x.list())
+	}
+}
+
 // A graceful stop of a provision on a pool node: that operation runs no lifecycle, so the
 // record must not send its reader to resume, which refuses a pool node.
 func TestStoppedProvisionOfAPoolNodeNamesANewProvision(t *testing.T) {

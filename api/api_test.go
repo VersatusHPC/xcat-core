@@ -160,6 +160,9 @@ func TestClientRoundTripsThroughTheServer(t *testing.T) {
 	if err != nil || op.Kind != "power-reboot" {
 		t.Fatalf("power: %+v %v", op, err)
 	}
+	if _, err := c.SetPower(ctx, "n1", infra.PowerCut, "clusterA"); err != nil {
+		t.Fatalf("power cut: %v", err)
+	}
 	if op, err = c.GetOperation(ctx, "op-1"); err != nil || op.State != infra.Succeeded {
 		t.Fatalf("operation: %+v %v", op, err)
 	}

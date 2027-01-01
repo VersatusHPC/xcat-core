@@ -38,6 +38,10 @@ cmd:if grep Ubuntu /etc/*release;then code=`lsb_release -sc` && xdsh $$CN "scp -
 #Set flag to accept install dependent packages by default on Ubuntu
 cmd:if grep Ubuntu /etc/*release;then arc_all=`uname -a`; if [[ $arc_all =~ "x86_64" ]]; then xdsh $$CN "echo '* libraries/restart-without-asking boolean true' | debconf-set-selections"; fi; fi
 
+#xCAT pulls in isc-dhcp-server on Ubuntu. Its postinst starts dhcpd, and dhcpd fails on a CN with no dhcpd.conf.
+cmd:if xdsh $$CN "grep \"Ubuntu\" /etc/*release >/dev/null"; then xdsh $$CN "systemctl mask isc-dhcp-server.service isc-dhcp-server6.service"; fi
+check:rc==0
+
 #Install devel version of xCAT. If first attempt fails, try again
 cmd:xdsh $$CN "cd /; ./go-xcat --xcat-version=devel -y install"
 cmd:version=`xdsh $$CN /opt/xcat/bin/lsxcatd -v`; if [[ $version =~ "Version" ]]; then echo "xCAT installed successfully first time"; else echo "First attempt to install xCAT failed, attempting to install xCAT again"; xdsh $$CN "cd /; ./go-xcat --xcat-version=devel -y install"; fi
@@ -77,6 +81,8 @@ check:output=~xCAT Automatic Signing Key
 cmd:if [[ "$$OS" != "ubuntu" ]]; then xdsh $$CN "rpm -e gpg-pubkey-ca548a47-5b2c830b"; fi
 
 cmd:xdsh $$CN "service xcatd stop"
+cmd:if xdsh $$CN "grep \"Ubuntu\" /etc/*release >/dev/null"; then xdsh $$CN "systemctl unmask isc-dhcp-server.service isc-dhcp-server6.service"; fi
+check:rc==0
 end
 
 start:go_xcat_stable_from_repo
@@ -111,6 +117,10 @@ cmd:if grep Ubuntu /etc/*release;then code=`lsb_release -sc` && xdsh $$CN "scp -
 #Set flag to accept install dependent packages by default on Ubuntu
 cmd:if grep Ubuntu /etc/*release;then arc_all=`uname -a`; if [[ $arc_all =~ "x86_64" ]]; then xdsh $$CN "echo '* libraries/restart-without-asking boolean true' | debconf-set-selections"; fi; fi
 
+#xCAT pulls in isc-dhcp-server on Ubuntu. Its postinst starts dhcpd, and dhcpd fails on a CN with no dhcpd.conf.
+cmd:if xdsh $$CN "grep \"Ubuntu\" /etc/*release >/dev/null"; then xdsh $$CN "systemctl mask isc-dhcp-server.service isc-dhcp-server6.service"; fi
+check:rc==0
+
 #Install GA version of xCAT. If first attempt fails, try again
 cmd:xdsh $$CN "cd /; ./go-xcat -y install"
 cmd:version=`xdsh $$CN /opt/xcat/bin/lsxcatd -v`; if [[ $version =~ "Version" ]]; then echo "xCAT installed successfully first time"; else echo "First attempt to install xCAT failed, attempting to install xCAT again"; xdsh $$CN "cd /; ./go-xcat -y install"; fi
@@ -121,6 +131,8 @@ cmd:xdsh $$CN "service xcatd status"
 check:rc==0
 check:output=~running
 cmd:xdsh $$CN "service xcatd stop"
+cmd:if xdsh $$CN "grep \"Ubuntu\" /etc/*release >/dev/null"; then xdsh $$CN "systemctl unmask isc-dhcp-server.service isc-dhcp-server6.service"; fi
+check:rc==0
 end
 
 start:go_xcat_stable_from_repo_upgrade
@@ -155,6 +167,10 @@ cmd:if grep Ubuntu /etc/*release;then code=`lsb_release -sc` && xdsh $$CN "scp -
 #Set flag to accept install dependent packages by default on Ubuntu
 cmd:if grep Ubuntu /etc/*release;then arc_all=`uname -a`; if [[ $arc_all =~ "x86_64" ]]; then xdsh $$CN "echo '* libraries/restart-without-asking boolean true' | debconf-set-selections"; fi; fi
 
+#xCAT pulls in isc-dhcp-server on Ubuntu. Its postinst starts dhcpd, and dhcpd fails on a CN with no dhcpd.conf.
+cmd:if xdsh $$CN "grep \"Ubuntu\" /etc/*release >/dev/null"; then xdsh $$CN "systemctl mask isc-dhcp-server.service isc-dhcp-server6.service"; fi
+check:rc==0
+
 #Install GA version of xCAT. If first attempt fails, try again
 cmd:xdsh $$CN "cd /; ./go-xcat -y install"
 cmd:version=`xdsh $$CN /opt/xcat/bin/lsxcatd -v`; if [[ $version =~ "Version" ]]; then echo "xCAT installed successfully first time"; else echo "First attempt to install xCAT failed, attempting to install xCAT again"; xdsh $$CN "cd /; ./go-xcat -y install"; fi
@@ -175,6 +191,8 @@ cmd:xdsh $$CN "service xcatd status"
 check:rc==0
 check:output=~running
 cmd:xdsh $$CN "service xcatd stop"
+cmd:if xdsh $$CN "grep \"Ubuntu\" /etc/*release >/dev/null"; then xdsh $$CN "systemctl unmask isc-dhcp-server.service isc-dhcp-server6.service"; fi
+check:rc==0
 end
 
 start:go_xcat_stable_from_repo_reinstall_devel
@@ -209,6 +227,10 @@ cmd:if grep Ubuntu /etc/*release;then code=`lsb_release -sc` && xdsh $$CN "scp -
 #Set flag to accept install dependent packages by default on Ubuntu
 cmd:if grep Ubuntu /etc/*release;then arc_all=`uname -a`; if [[ $arc_all =~ "x86_64" ]]; then xdsh $$CN "echo '* libraries/restart-without-asking boolean true' | debconf-set-selections"; fi; fi
 
+#xCAT pulls in isc-dhcp-server on Ubuntu. Its postinst starts dhcpd, and dhcpd fails on a CN with no dhcpd.conf.
+cmd:if xdsh $$CN "grep \"Ubuntu\" /etc/*release >/dev/null"; then xdsh $$CN "systemctl mask isc-dhcp-server.service isc-dhcp-server6.service"; fi
+check:rc==0
+
 #Install GA version of xCAT. If first attempt fails, try again
 cmd:xdsh $$CN "cd /; ./go-xcat -y install"
 cmd:version=`xdsh $$CN /opt/xcat/bin/lsxcatd -v`; if [[ $version =~ "Version" ]]; then echo "xCAT installed successfully first time"; else echo "First attempt to install xCAT failed, attempting to install xCAT again"; xdsh $$CN "cd /; ./go-xcat -y install"; fi
@@ -236,4 +258,6 @@ cmd:xdsh $$CN "service xcatd status"
 check:rc==0
 check:output=~running
 cmd:xdsh $$CN "service xcatd stop"
+cmd:if xdsh $$CN "grep \"Ubuntu\" /etc/*release >/dev/null"; then xdsh $$CN "systemctl unmask isc-dhcp-server.service isc-dhcp-server6.service"; fi
+check:rc==0
 end

@@ -12,6 +12,23 @@ cluster. Measured on the xcat141 lab (xcat-internal #462, Phase 4).
 | Cluster API core, kubeadm bootstrap and control plane, cert-manager | the management cluster |
 | capx osimage | `../capx-image/README.md` |
 
+## 0. The infrastructure API on the MN
+
+Run `serve` from a persistent unit. A `systemd-run` unit is transient: `systemctl stop`
+deletes it, and a reboot of the MN loses it. `serve-unit` takes the `serve` flags and
+prints the unit, with absolute paths and this binary:
+
+```
+xcat-k8s serve-unit -o /root/k8s-inv/inventory.ini -kubespray-dir /root/kubespray \
+  -ansible-playbook /root/ks-venv/bin/ansible-playbook -interval 10s \
+  > /etc/systemd/system/xcat-k8s-api.service
+systemctl daemon-reload
+systemctl enable --now xcat-k8s-api
+```
+
+The unit starts after xcatd at boot and restarts `serve` when it exits with an error.
+A stop or a restart leaves a running operation Interrupted; capx starts it again.
+
 ## 1. Cluster API on the management cluster
 
 ```

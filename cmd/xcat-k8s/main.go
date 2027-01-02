@@ -23,6 +23,11 @@
 //	xcat-k8s resume      [flags] NODE   continue an interrupted operation
 //	xcat-k8s abort       [flags] NODE   drop an interrupted operation before its destructive step
 //	xcat-k8s ops         [flags]        list recorded operations
+//
+// Infrastructure API:
+//
+//	xcat-k8s serve       [flags]        HTTPS API for capx on the MN
+//	xcat-k8s serve-unit  [serve flags]  print a persistent systemd unit that runs serve
 package main
 
 import (
@@ -76,6 +81,7 @@ type opts struct {
 	provTries   int
 	shutTries   int
 	hybrid      string
+	serveArgs   []string
 	resTTL      time.Duration
 }
 
@@ -102,6 +108,7 @@ func main() {
 		}
 		args = fs.Args()[1:]
 	}
+	o.serveArgs = serveFlags(fs)
 	if abs, err := filepath.Abs(o.out); err == nil {
 		o.out = abs
 	}
@@ -154,6 +161,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "       xcat-k8s ops [flags]")
 	fmt.Fprintln(os.Stderr, "       xcat-k8s guard {install|status|uninstall} [flags]")
 	fmt.Fprintln(os.Stderr, "       xcat-k8s serve [flags]")
+	fmt.Fprintln(os.Stderr, "       xcat-k8s serve-unit [serve flags] > /etc/systemd/system/xcat-k8s-api.service")
 	os.Exit(2)
 }
 
@@ -252,6 +260,13 @@ func dispatch(ctx context.Context, cmd string, o opts) error {
 	switch cmd {
 	case "guard":
 		return runGuard(ctx, o)
+	case "serve-unit":
+		bin, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		fmt.Print(serveUnit(bin, o.serveArgs))
+		return nil
 	case "serve":
 		local := &infra.Local{Nodes: client, XcatExec: xex, Exec: workflow.LocalExec{}, Reservations: reservations,
 			StateDir: filepath.Join(o.stateDir, "api"), CPGroup: o.cfg.ControlPlaneGroup, WorkerGroup: o.cfg.WorkerGroup,

@@ -85,8 +85,37 @@ func main() {
 		usage()
 	}
 	cmd := os.Args[1]
-	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	var o opts
+	fs := newFlags(cmd, &o)
+	// Accept flags before and after the node name.
+	args := os.Args[2:]
+	for {
+		fs.Parse(args)
+		if fs.NArg() == 0 {
+			break
+		}
+		if o.node == "" {
+			o.node = fs.Arg(0)
+		} else {
+			fmt.Fprintf(os.Stderr, "xcat-k8s %s: unexpected argument %q\n", cmd, fs.Arg(0))
+			os.Exit(2)
+		}
+		args = fs.Args()[1:]
+	}
+	if abs, err := filepath.Abs(o.out); err == nil {
+		o.out = abs
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := dispatch(ctx, cmd, o); err != nil {
+		fmt.Fprintf(os.Stderr, "xcat-k8s %s: %v\n", cmd, err)
+		os.Exit(1)
+	}
+}
+
+// newFlags returns the flag set of every subcommand, bound to o.
+func newFlags(cmd string, o *opts) *flag.FlagSet {
+	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	fs.StringVar(&o.cfg.ControlPlaneGroup, "cp-group", "k8s-cp", "xCAT group of the control-plane nodes")
 	fs.StringVar(&o.cfg.WorkerGroup, "worker-group", "k8s-worker", "xCAT group of the worker nodes")
 	fs.StringVar(&o.hybrid, "hybrid-group", "slurm-hybrid", "xCAT group of the workers that also run slurmd; maintenance drains them in Slurm first (scontrol on this host)")
@@ -116,30 +145,7 @@ func main() {
 	fs.IntVar(&o.shutTries, "shutdown-tries", 12, "serve: power polls (-interval apart) after an OS shutdown of a pool node, before rpower off")
 	fs.DurationVar(&o.resTTL, "reservation-ttl", 15*time.Minute, "serve: reservation time limit when the client gives none; 0 = none")
 	fs.StringVar(&o.xcatHome, "xcat-home", "/var/lib/xcat-k8s/client", "guard: home directory of -xcat-user")
-	// Accept flags before and after the node name.
-	args := os.Args[2:]
-	for {
-		fs.Parse(args)
-		if fs.NArg() == 0 {
-			break
-		}
-		if o.node == "" {
-			o.node = fs.Arg(0)
-		} else {
-			fmt.Fprintf(os.Stderr, "xcat-k8s %s: unexpected argument %q\n", cmd, fs.Arg(0))
-			os.Exit(2)
-		}
-		args = fs.Args()[1:]
-	}
-	if abs, err := filepath.Abs(o.out); err == nil {
-		o.out = abs
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	if err := dispatch(ctx, cmd, o); err != nil {
-		fmt.Fprintf(os.Stderr, "xcat-k8s %s: %v\n", cmd, err)
-		os.Exit(1)
-	}
+	return fs
 }
 
 func usage() {
